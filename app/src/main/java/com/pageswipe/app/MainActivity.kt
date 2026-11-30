@@ -83,7 +83,7 @@ fun paletteForTheme(theme: AppVisualTheme): ThemePalette = when (theme) {
     AppVisualTheme.VINTAGE_STUDY -> ThemePalette(
         outerBackdrop = Color(0xFF141312),
         bookCoverFrame = Color(0xFF24211E),
-        pageSurface = Color(0xFFE3DFD7), // Vintage gray-toned paper
+        pageSurface = Color(0xFFE3DFD7),
         pageSecondary = Color(0xFFD3CEC4),
         pageEdgeStack = Color(0xFFB5AEA0),
         primaryText = Color(0xFF1C1917),
@@ -145,14 +145,13 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
     var books by remember { mutableStateOf(initialBundle.books) }
     var baselineDna by remember { mutableStateOf(initialBundle.baselineDna) }
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = For You, 1 = Reading DNA, 2 = Search & Add, 3 = Want to Read
+    var activeTab by remember { mutableIntStateOf(0) }
     var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
     var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
     var statusToast by remember { mutableStateOf("") }
 
     val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
 
-    // Auto-save every single change locally on device
     LaunchedEffect(phase, visualTheme, customBackdropUri, selectedStyles, books, baselineDna) {
         CompleteProfileVault.saveToDevice(
             context,
@@ -167,7 +166,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
         )
     }
 
-    // Custom Background Image Picker ("Create Your Own" theme)
     val customImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -184,7 +182,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
         }
     }
 
-    // Export Complete Local Backup File (SAF Document Creator)
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
@@ -210,7 +207,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
         }
     }
 
-    // Import Local Backup File (SAF Document Opener)
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -235,7 +231,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
         }
     }
 
-    // Outer Visual Theme Canvas (including Vintage Lamp & Vinyl aesthetic or Custom Photo)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -253,7 +248,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
             VintageStudyAtmosphereOverlay()
         }
 
-        // 3D Hardcover Book Frame & Stacked Page Edges
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -266,7 +260,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
                 .border(2.dp, palette.accentGold.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
                 .padding(6.dp)
         ) {
-            // Stacked paper edge layer
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -275,7 +268,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
                     .background(palette.pageEdgeStack)
             )
 
-            // Active folio page
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -286,7 +278,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
                     .border(1.dp, palette.accentGold.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
             ) {
                 when (phase) {
-                    // STEP 1: Pick Styles (Fiction & Magic, Leadership, etc.) + Pick Visual Theme (or Restore Backup)
                     AppPhase.STYLE_AND_THEME_SETUP -> {
                         StyleAndThemeOnboardingScreen(
                             palette = palette,
@@ -313,7 +304,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
                         )
                     }
 
-                    // STEP 2: Top 100 Books Swipe Deck (3 options: Want to Read, Already Read, Not Interested)
                     AppPhase.TOP_100_CALIBRATION -> {
                         val deck = remember(books, selectedStyles) {
                             val matchingUnrated = books.filter {
@@ -350,12 +340,11 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
                             onCompleteAndRevealDna = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 phase = AppPhase.MAIN_STUDIO
-                                activeTab = 1 // Show Reading DNA & Reading Personality first!
+                                activeTab = 1
                             }
                         )
                     }
 
-                    // STEP 3: Main Studio (For You Recommendations, Reading DNA & Personality, Search & Add Past Reads, Want to Read + Backup)
                     AppPhase.MAIN_STUDIO -> {
                         val recommendations = remember(books, selectedStyles) {
                             ReadingDnaEngine.rankRecommendations(books, selectedStyles)
@@ -514,7 +503,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
         }
     }
 
-    // Dialog when user taps "Already Read" on any card
     alreadyReadDialogBook?.let { target ->
         RateBookVibeDialog(
             palette = palette,
@@ -532,7 +520,6 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
         )
     }
 
-    // Dialog when user finishes reading a book from their Want to Read shelf
     finishedWantBookPrompt?.let { target ->
         RateBookVibeDialog(
             palette = palette,
@@ -551,13 +538,9 @@ fun PageSwipeV9StudioApp(isUnfolded: Boolean) {
     }
 }
 
-/**
- * Vintage Study Atmosphere: Subtle warm lamp glow and vinyl turntable grooves in the outer study frame
- */
 @Composable
 fun VintageStudyAtmosphereOverlay() {
     Canvas(modifier = Modifier.fillMaxSize()) {
-        // Warm vintage desk lamp halo in top-left
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(Color(0x55F59E0B), Color(0x22B45309), Color.Transparent),
@@ -567,7 +550,6 @@ fun VintageStudyAtmosphereOverlay() {
             radius = size.width * 0.55f,
             center = Offset(size.width * 0.15f, size.height * 0.12f)
         )
-        // Subtle vinyl record grooves in bottom-right
         val vinylCenter = Offset(size.width * 0.88f, size.height * 0.88f)
         for (r in 40..180 step 18) {
             drawCircle(
@@ -884,7 +866,6 @@ fun ForYouRecommendationsTab(
         modifier = Modifier.fillMaxSize().padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Style Filter Pills (e.g. Fiction & Magic -> Harry Potter, Leadership -> Leadership books)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -936,9 +917,6 @@ fun ForYouRecommendationsTab(
     }
 }
 
-/**
- * Scientific Reading DNA Radar Chart (Before vs After Calibration) + Research-Backed Reading Personality Card
- */
 @Composable
 fun ReadingDnaAndPersonalityTab(
     palette: ThemePalette,
@@ -954,7 +932,6 @@ fun ReadingDnaAndPersonalityTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Reading Personality Archetype Card
         item {
             Surface(
                 color = palette.bookCoverFrame,
@@ -973,7 +950,6 @@ fun ReadingDnaAndPersonalityTab(
             }
         }
 
-        // 2. Before vs After Reading DNA Radar Graph
         item {
             Surface(
                 color = palette.pageSecondary,
@@ -998,7 +974,6 @@ fun ReadingDnaAndPersonalityTab(
                         }
                     }
 
-                    // Legend
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Gray))
@@ -1012,7 +987,6 @@ fun ReadingDnaAndPersonalityTab(
                         }
                     }
 
-                    // 5-Axis Radar Chart Canvas
                     ReadingDnaRadarCanvas(
                         baseline = baselineDna,
                         current = liveDna,
@@ -1021,7 +995,6 @@ fun ReadingDnaAndPersonalityTab(
                         modifier = Modifier.fillMaxWidth().height(230.dp)
                     )
 
-                    // Trait Breakdown Bars
                     val traits = listOf(
                         Triple("Openness to Experience (Novelty & Worlds)", baselineDna.openness, liveDna.openness),
                         Triple("Need for Cognition (Puzzles & Big Ideas)", baselineDna.needForCognition, liveDna.needForCognition),
@@ -1054,7 +1027,6 @@ fun ReadingDnaAndPersonalityTab(
             }
         }
 
-        // 3. Action Buttons: View Recommendations & Save Local Backup
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
@@ -1078,7 +1050,6 @@ fun ReadingDnaAndPersonalityTab(
             }
         }
 
-        // 4. Saved Shelf History
         if (ratedBooks.isNotEmpty()) {
             item {
                 Text("YOUR RATED & SAVED BOOKS (${ratedBooks.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
@@ -1131,7 +1102,6 @@ fun ReadingDnaRadarCanvas(
         val angleStep = (2.0 * Math.PI / axesCount).toFloat()
         val startAngle = (-Math.PI / 2.0).toFloat()
 
-        // Concentric pentagon web rings (25%, 50%, 75%, 100%)
         for (ring in 1..4) {
             val r = radius * (ring / 4f)
             val webPath = Path()
@@ -1145,7 +1115,6 @@ fun ReadingDnaRadarCanvas(
             drawPath(webPath, color = gridColor, style = Stroke(width = 1.dp.toPx()))
         }
 
-        // Spokes
         for (i in 0 until axesCount) {
             val a = startAngle + i * angleStep
             drawLine(
@@ -1176,22 +1145,16 @@ fun ReadingDnaRadarCanvas(
             return p
         }
 
-        // Before Calibration polygon (dashed/muted gray)
         val beforePath = polygonFor(baseline)
         drawPath(beforePath, color = Color.Gray.copy(alpha = 0.22f))
         drawPath(beforePath, color = Color.Gray, style = Stroke(width = 1.5.dp.toPx()))
 
-        // Live Calibrated DNA polygon
         val livePath = polygonFor(current)
         drawPath(livePath, color = accentColor.copy(alpha = 0.28f))
         drawPath(livePath, color = accentColor, style = Stroke(width = 2.5.dp.toPx()))
     }
 }
 
-/**
- * Post-Calibration Search & Add Past Reads (No OAuth Needed!)
- * Search any title you already read, rate it, and watch your Reading DNA update immediately.
- */
 @Composable
 fun PostCalibrationSearchAndAddTab(
     palette: ThemePalette,
@@ -1205,7 +1168,6 @@ fun PostCalibrationSearchAndAddTab(
     var searchResults by remember { mutableStateOf<List<BookVolume>>(emptyList()) }
     var bookToRate by remember { mutableStateOf<BookVolume?>(null) }
 
-    // Instant local matches from Top 100 + live public Google Books volume search
     val localMatches = remember(query, existingBooks) {
         if (query.isBlank()) emptyList()
         else existingBooks.filter {
