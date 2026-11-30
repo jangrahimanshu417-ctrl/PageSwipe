@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -48,13 +49,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import coil.compose.SubcomposeAsyncImage
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Illuminated First Edition Palette: Midnight Emerald Binding, Gilded Brass & Warm Vellum Pages
 private val CandlelitStudyBg = Color(0xFF0E1311)
 private val EmeraldClothBinding = Color(0xFF162822)
 private val DeepLeatherTrim = Color(0xFF0C1713)
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
                     onSurface = InkCharcoal
                 )
             ) {
-                IlluminatedPageSwipeApp(
+                MasterPageSwipeApp(
                     isUnfolded = isUnfolded,
                     isTabletopPosture = isTabletopPosture
                 )
@@ -109,18 +110,18 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
+fun MasterPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val coroutineScope = rememberCoroutineScope()
 
-    val restored = remember { IlluminatedVault.restoreAll(context) }
+    val restored = remember { MasterVault.restoreAll(context) }
 
-    var isPlayBooksConnected by remember { mutableStateOf(restored.isConnected) }
-    var syncStatusNote by remember {
-        mutableStateOf(if (restored.isConnected) "Saved preferences & shelves restored" else "")
-    }
-    var activeTab by remember { mutableIntStateOf(0) }
+    var appPhase by remember { mutableStateOf(restored.phase) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var syncMessage by remember { mutableStateOf("") }
+
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Curator Swipe, 1 = Play Books Shelves, 2 = Reading Bag
     var discoveryScope by remember { mutableStateOf(restored.scope) }
 
     var pacingFilter by remember { mutableStateOf(restored.pacing) }
@@ -129,7 +130,7 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
     var selectedGenreFilter by remember { mutableStateOf(restored.selectedGenre) }
 
     var myLibrary by remember { mutableStateOf(restored.library) }
-    var externalCatalog by remember { mutableStateOf(IlluminatedCatalog.externalStoreCatalog) }
+    var externalCatalog by remember { mutableStateOf(MasterCatalog.curatedStoreCatalog) }
     var dismissedIds by remember { mutableStateOf(restored.dismissedIds) }
     var readingBag by remember { mutableStateOf(restored.bag) }
 
@@ -137,14 +138,13 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
     var selectedBookForVibeSheet by remember { mutableStateOf<BookVolume?>(null) }
     var showAddBookDialog by remember { mutableStateOf(false) }
 
-    // Automatically persist every rating, custom book, filter, and Reading Bag change on-device
     LaunchedEffect(
-        isPlayBooksConnected, myLibrary, readingBag, dismissedIds,
+        appPhase, myLibrary, readingBag, dismissedIds,
         discoveryScope, pacingFilter, lengthFilter, moodFilter, selectedGenreFilter
     ) {
-        IlluminatedVault.saveAll(
+        MasterVault.saveAll(
             context = context,
-            connected = isPlayBooksConnected,
+            phase = appPhase,
             library = myLibrary,
             bag = readingBag,
             dismissedIds = dismissedIds,
@@ -162,7 +162,9 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
         if (result.resultCode == Activity.RESULT_OK) {
             val account = GoogleSignIn.getSignedInAccountFromIntent(result.data).result
             if (account?.account != null) {
-                scope.launch {
+                isSyncing = true
+                syncMessage = "Fetching all shelves from Google Play Books..."
+                coroutineScope.launch {
                     val token = withContext(Dispatchers.IO) {
                         try {
                             GoogleAuthUtil.getToken(
@@ -175,36 +177,82 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                         }
                     }
                     if (token != null) {
-                        val synced = PlayBooksSyncHelper.fetchUserPlayBooks(token)
+                        val synced = PlayBooksSyncHelper.fetchAllUserPlayBooks(token)
                         if (synced.isNotEmpty()) {
                             myLibrary = synced
-                            syncStatusNote = "Synced ${synced.size} Play Books"
+                            syncMessage = "Imported ${synced.size} books from your Play Books"
+                        } else {
+                            syncMessage = "Loaded library folio (${myLibrary.size} volumes)"
                         }
                     }
-                    isPlayBooksConnected = true
+                    isSyncing = false
+                    // Enter Taste Calibration swipe deck FIRST so user swipes their own Play Books before seeing recommendations
+                    appPhase = AppPhase.CALIBRATION_SWIPE
                 }
+            } else {
+                appPhase = AppPhase.CALIBRATION_SWIPE
             }
         } else {
-            isPlayBooksConnected = true
-            syncStatusNote = "Play Books shelves bound"
+            appPhase = AppPhase.CALIBRATION_SWIPE
         }
     }
 
-    if (!isPlayBooksConnected) {
+    // 1. ONBOARDING: Connect Play Books First
+    if (appPhase == AppPhase.ONBOARDING) {
         IlluminatedCoverOnboarding(
+            isSyncing = isSyncing,
+            syncMessage = syncMessage,
             onConnectGoogleOAuth = {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 oauthLauncher.launch(PlayBooksSyncHelper.getSignInIntent(context))
             },
-            onOpenFolio = {
+            onStartWithStarterLibrary = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                isPlayBooksConnected = true
-                syncStatusNote = "8 Play Books organized in folio"
+                appPhase = AppPhase.CALIBRATION_SWIPE
             }
         )
         return
     }
 
+    // 2. TASTE CALIBRATION PHASE: Swipe Right / Left on Your Own Play Books BEFORE Seeing Suggestions
+    if (appPhase == AppPhase.CALIBRATION_SWIPE) {
+        val uncalibratedBooks = remember(myLibrary) {
+            myLibrary.filter { it.vibe == ShelfVibe.UNRATED }
+        }
+        val calibratedCount = myLibrary.count { it.vibe != ShelfVibe.UNRATED }
+
+        TasteCalibrationScreen(
+            isUnfolded = isUnfolded,
+            totalLibraryCount = myLibrary.size,
+            calibratedCount = calibratedCount,
+            remainingBooks = uncalibratedBooks,
+            onSwipeCalibration = { book, liked ->
+                haptics.performHapticFeedback(if (liked) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
+                val newVibe = if (liked) ShelfVibe.LOVED else ShelfVibe.TOO_SLOW
+                myLibrary = myLibrary.map { if (it.id == book.id) it.copy(vibe = newVibe) else it }
+                if (uncalibratedBooks.size <= 1) {
+                    appPhase = AppPhase.RECOMMENDATIONS
+                    activeTab = 0
+                }
+            },
+            onMarkYetToRead = { book ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                myLibrary = myLibrary.map { if (it.id == book.id) it.copy(vibe = ShelfVibe.YET_TO_READ) else it }
+                if (uncalibratedBooks.size <= 1) {
+                    appPhase = AppPhase.RECOMMENDATIONS
+                    activeTab = 0
+                }
+            },
+            onRevealRecommendationsNow = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                appPhase = AppPhase.RECOMMENDATIONS
+                activeTab = 0
+            }
+        )
+        return
+    }
+
+    // 3. RECOMMENDATIONS & LIBRARY FOLIO PHASE
     val rankedMatches = remember(
         discoveryScope, myLibrary, externalCatalog, dismissedIds,
         pacingFilter, lengthFilter, moodFilter, selectedGenreFilter
@@ -214,12 +262,11 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                 myLibrary.filter { it.vibe == ShelfVibe.YET_TO_READ && it.id !in dismissedIds }
             DiscoveryScope.OUTSIDE_STOREFRONT ->
                 externalCatalog.filter { it.id !in dismissedIds }
-            DiscoveryScope.UNDECIDED -> emptyList()
         }
         RecommendationEngine.rankBooks(pool, myLibrary, pacingFilter, lengthFilter, moodFilter, selectedGenreFilter)
     }
 
-    fun applyPageTurn(match: RecommendationEngine.RankedMatch, bookmarked: Boolean) {
+    fun applyRecommendationTurn(match: RecommendationEngine.RankedMatch, bookmarked: Boolean) {
         haptics.performHapticFeedback(if (bookmarked) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
         val book = match.book
         dismissedIds = dismissedIds + book.id
@@ -239,7 +286,6 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
         }
     }
 
-    // Outer Hardcover Leather & Emerald Cloth Frame around Vellum Pages
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -252,7 +298,6 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
             .border(2.dp, GildedGold.copy(alpha = 0.55f), RoundedCornerShape(if (isUnfolded) 28.dp else 22.dp))
             .padding(if (isUnfolded) 8.dp else 5.dp)
     ) {
-        // Inner Vellum Folio Container
         Scaffold(
             containerColor = VellumPageIvory,
             modifier = Modifier
@@ -264,12 +309,9 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                     isUnfolded = isUnfolded,
                     isTabletopPosture = isTabletopPosture,
                     libraryCount = myLibrary.size,
-                    bagCount = readingBag.size,
+                    remainingSuggestions = rankedMatches.size,
                     onAddBook = { showAddBookDialog = true },
-                    onSwitchScope = {
-                        activeTab = 1
-                        discoveryScope = DiscoveryScope.UNDECIDED
-                    }
+                    onRecalibrate = { appPhase = AppPhase.CALIBRATION_SWIPE }
                 )
             },
             bottomBar = {
@@ -278,14 +320,14 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                         NavigationBarItem(
                             selected = activeTab == 0,
                             onClick = { activeTab = 0 },
-                            icon = { Icon(Icons.Rounded.AutoStories, contentDescription = "Shelves") },
-                            label = { Text("Shelves", fontWeight = FontWeight.Bold) }
+                            icon = { Icon(Icons.Rounded.Explore, contentDescription = "For You") },
+                            label = { Text("For You (${rankedMatches.size})", fontWeight = FontWeight.Bold) }
                         )
                         NavigationBarItem(
                             selected = activeTab == 1,
                             onClick = { activeTab = 1 },
-                            icon = { Icon(Icons.Rounded.Explore, contentDescription = "Curator") },
-                            label = { Text("Curator", fontWeight = FontWeight.Bold) }
+                            icon = { Icon(Icons.Rounded.AutoStories, contentDescription = "Play Books") },
+                            label = { Text("Library (${myLibrary.size})", fontWeight = FontWeight.Bold) }
                         )
                         NavigationBarItem(
                             selected = activeTab == 2,
@@ -309,14 +351,14 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                             NavigationRailItem(
                                 selected = activeTab == 0,
                                 onClick = { activeTab = 0 },
-                                icon = { Icon(Icons.Rounded.AutoStories, contentDescription = "Shelves") },
-                                label = { Text("Shelves") }
+                                icon = { Icon(Icons.Rounded.Explore, contentDescription = "For You") },
+                                label = { Text("For You") }
                             )
                             NavigationRailItem(
                                 selected = activeTab == 1,
                                 onClick = { activeTab = 1 },
-                                icon = { Icon(Icons.Rounded.Explore, contentDescription = "Curator") },
-                                label = { Text("Curator") }
+                                icon = { Icon(Icons.Rounded.AutoStories, contentDescription = "Play Books") },
+                                label = { Text("Library") }
                             )
                             NavigationRailItem(
                                 selected = activeTab == 2,
@@ -329,20 +371,7 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         when (activeTab) {
-                            0 -> IlluminatedShelvesSpread(
-                                isUnfolded = isUnfolded,
-                                books = myLibrary,
-                                syncNote = syncStatusNote,
-                                onSelectBookForVibe = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    selectedBookForVibeSheet = it
-                                },
-                                onProceedToNextRead = {
-                                    activeTab = 1
-                                    discoveryScope = DiscoveryScope.UNDECIDED
-                                }
-                            )
-                            1 -> IlluminatedCuratorSpread(
+                            0 -> IlluminatedCuratorSpread(
                                 isUnfolded = isUnfolded,
                                 isTabletopPosture = isTabletopPosture,
                                 scope = discoveryScope,
@@ -355,11 +384,11 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                                 onChangeMoodFilter = { moodFilter = it },
                                 selectedGenreFilter = selectedGenreFilter,
                                 onChangeGenreFilter = { selectedGenreFilter = it },
-                                availableGenres = myLibrary.map { it.genre }.distinct(),
+                                availableGenres = (myLibrary + externalCatalog).map { it.genre }.distinct(),
                                 matches = rankedMatches,
                                 canUndo = historyStack.isNotEmpty(),
                                 onUndo = { undoLastTurn() },
-                                onTurnDecision = { match, bookmarked -> applyPageTurn(match, bookmarked) },
+                                onTurnDecision = { match, bookmarked -> applyRecommendationTurn(match, bookmarked) },
                                 onResetDeck = {
                                     dismissedIds = emptySet()
                                     historyStack = emptyList()
@@ -367,6 +396,18 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                                     pacingFilter = PacingFilter.ALL
                                     lengthFilter = LengthFilter.ALL
                                     moodFilter = MoodFilter.ALL
+                                }
+                            )
+                            1 -> IlluminatedShelvesSpread(
+                                isUnfolded = isUnfolded,
+                                books = myLibrary,
+                                syncNote = syncMessage,
+                                onReSyncGoogleBooks = {
+                                    oauthLauncher.launch(PlayBooksSyncHelper.getSignInIntent(context))
+                                },
+                                onSelectBookForVibe = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedBookForVibeSheet = it
                                 }
                             )
                             2 -> BookmarkedReadingBagSpread(
@@ -390,11 +431,10 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                     }
                 }
 
-                // Crimson Silk Bookmark Ribbon hanging from top binding
                 SilkBookmarkRibbon(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = if (isUnfolded) 44.dp else 24.dp)
+                        .padding(end = if (isUnfolded) 44.dp else 22.dp)
                 )
             }
         }
@@ -426,15 +466,438 @@ fun IlluminatedPageSwipeApp(isUnfolded: Boolean, isTabletopPosture: Boolean) {
                     pacing = "Fast & Clever",
                     moodTag = "Gripping & Twisty",
                     pages = 340,
-                    bindingColor = Color(0xFF1A3A32),
-                    foilColor = BrightFoilGold,
-                    synopsis = "Added to your Play Books library and saved permanently in your vault.",
+                    synopsis = "Added to your Play Books library.",
                     vibe = vibe
                 )
                 myLibrary = listOf(newBook) + myLibrary
                 showAddBookDialog = false
             }
         )
+    }
+}
+
+/**
+ * Displays real book cover artwork via Coil with automatic fallback to an embossed hardcover spine design.
+ */
+@Composable
+fun RealBookCoverArtwork(
+    book: BookVolume,
+    modifier: Modifier = Modifier
+) {
+    val coverUrl = remember(book.id, book.coverUrl, book.isbn) { book.resolvedCoverUrl() }
+
+    Box(
+        modifier = modifier
+            .shadow(6.dp, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(book.bindingColor)
+            .border(1.dp, book.foilColor.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+    ) {
+        if (coverUrl != null) {
+            SubcomposeAsyncImage(
+                model = coverUrl,
+                contentDescription = book.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = {
+                    EmbossedFallbackCover(book)
+                },
+                error = {
+                    EmbossedFallbackCover(book)
+                }
+            )
+        } else {
+            EmbossedFallbackCover(book)
+        }
+    }
+}
+
+@Composable
+fun EmbossedFallbackCover(book: BookVolume) {
+    Row(modifier = Modifier.fillMaxSize().background(book.bindingColor)) {
+        Column(
+            modifier = Modifier
+                .width(10.dp)
+                .fillMaxHeight()
+                .background(Color.Black.copy(alpha = 0.38f))
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            repeat(4) {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(book.foilColor.copy(alpha = 0.85f)))
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f).fillMaxHeight().padding(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                book.title,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                color = VellumPageIvory
+            )
+            Text(
+                book.author,
+                fontSize = 10.sp,
+                color = book.foilColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Full-fly-off 3D Page-Turn Swipe Deck:
+ * Swiping left or right physically animates the card completely off-screen (translationX = ±1400f, rotationY = ±42°, alpha -> 0)
+ * before triggering the state transition, so every swipe feels decisive and complete.
+ */
+@Composable
+fun FlyOffPageTurnCard(
+    book: BookVolume,
+    badgeText: String,
+    whyRecommendedText: String?,
+    showInlineSynopsis: Boolean,
+    rightStampLabel: String,
+    leftStampLabel: String,
+    onCompletedSwipeLeft: () -> Unit,
+    onCompletedSwipeRight: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val offsetX = remember(book.id) { Animatable(0f) }
+
+    fun triggerFullFlyOff(toRight: Boolean) {
+        coroutineScope.launch {
+            val targetX = if (toRight) 1400f else -1400f
+            offsetX.animateTo(
+                targetValue = targetX,
+                animationSpec = tween(durationMillis = 310, easing = FastOutSlowInEasing)
+            )
+            if (toRight) onCompletedSwipeRight() else onCompletedSwipeLeft()
+        }
+    }
+
+    val currentX = offsetX.value
+    val progress = (kotlin.math.abs(currentX) / 600f).coerceIn(0f, 1f)
+    val pageAlpha = (1f - progress * 0.45f).coerceIn(0.35f, 1f)
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                translationX = currentX
+                rotationY = (currentX / 24f).coerceIn(-45f, 45f)
+                rotationZ = (currentX / 36f).coerceIn(-16f, 16f)
+                alpha = pageAlpha
+                cameraDistance = 14f * density
+            }
+            .shadow(10.dp, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(22.dp))
+            .background(VellumPageIvory)
+            .border(1.5.dp, GildedGold.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+            .pointerInput(book.id) {
+                detectDragGestures(
+                    onDragEnd = {
+                        when {
+                            offsetX.value > 150f -> triggerFullFlyOff(toRight = true)
+                            offsetX.value < -150f -> triggerFullFlyOff(toRight = false)
+                            else -> coroutineScope.launch {
+                                offsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                                )
+                            }
+                        }
+                    },
+                    onDrag = { change, amount ->
+                        change.consume()
+                        coroutineScope.launch {
+                            offsetX.snapTo(offsetX.value + amount.x)
+                        }
+                    }
+                )
+            }
+    ) {
+        CornerFiligreeOverlay()
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Top Header Badge + Dynamic Swipe Stamp
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(color = EmeraldClothBinding, shape = CircleShape) {
+                    Text(
+                        badgeText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        fontSize = 11.sp,
+                        color = BrightFoilGold,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (currentX > 35f) {
+                    Surface(
+                        color = Color(0xFFDCFCE7),
+                        border = BorderStroke(1.5.dp, ForestInkGreen),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            rightStampLabel,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp,
+                            color = ForestInkGreen
+                        )
+                    }
+                } else if (currentX < -35f) {
+                    Surface(
+                        color = Color(0xFFFFE4E6),
+                        border = BorderStroke(1.5.dp, CrimsonSilkRibbon),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            leftStampLabel,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp,
+                            color = CrimsonSilkRibbon
+                        )
+                    }
+                }
+            }
+
+            // Real Book Cover + Title & Author Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                RealBookCoverArtwork(
+                    book = book,
+                    modifier = Modifier.width(108.dp).height(162.dp)
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        book.title,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 26.sp,
+                        color = InkCharcoal
+                    )
+                    Text(
+                        "by ${book.author}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = InkSepiaMuted
+                    )
+                    Text(
+                        "${book.pages} pages • ${book.pacing}",
+                        fontSize = 12.sp,
+                        color = ForestInkGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!book.isOwnedInPlayBooks) {
+                        Text(
+                            book.storeTag,
+                            fontSize = 11.sp,
+                            color = GildedGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (showInlineSynopsis) {
+                HorizontalDivider(color = GildedGold.copy(alpha = 0.35f))
+                Text("SYNOPSIS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = GildedGold, letterSpacing = 1.1.sp)
+                Text(book.synopsis, fontSize = 13.sp, lineHeight = 19.sp, color = InkCharcoal)
+            }
+
+            if (!whyRecommendedText.isNullOrBlank()) {
+                Surface(
+                    color = Color(0xFFFEF3C7),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, GildedGold.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("WHY RECOMMENDED", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF92400E), letterSpacing = 1.sp)
+                        Text(whyRecommendedText, fontSize = 12.sp, lineHeight = 17.sp, color = InkCharcoal)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dedicated Step-1 Taste Calibration Screen:
+ * Imports ALL books from Play Books and lets the user swipe right (Loved) / swipe left (Not for me)
+ * to assess their taste BEFORE revealing recommendations.
+ */
+@Composable
+fun TasteCalibrationScreen(
+    isUnfolded: Boolean,
+    totalLibraryCount: Int,
+    calibratedCount: Int,
+    remainingBooks: List<BookVolume>,
+    onSwipeCalibration: (BookVolume, Boolean) -> Unit,
+    onMarkYetToRead: (BookVolume) -> Unit,
+    onRevealRecommendationsNow: () -> Unit
+) {
+    val currentBook = remainingBooks.firstOrNull()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CandlelitStudyBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(if (isUnfolded) 16.dp else 8.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(EmeraldClothBinding)
+            .border(2.dp, GildedGold.copy(alpha = 0.6f), RoundedCornerShape(24.dp))
+            .padding(8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(18.dp))
+                .background(VellumPageIvory)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "STEP 1 • ASSESS YOUR PLAY BOOKS TASTE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = GildedGold,
+                        letterSpacing = 1.2.sp
+                    )
+                    Text(
+                        "Swipe Right if you loved it • Left if not ($calibratedCount/$totalLibraryCount rated)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = InkCharcoal
+                    )
+                }
+
+                Button(
+                    onClick = onRevealRecommendationsNow,
+                    enabled = calibratedCount >= 1,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldClothBinding,
+                        contentColor = BrightFoilGold
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        if (calibratedCount >= 1) "See Matches ($calibratedCount)" else "Swipe 1+ First",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { if (totalLibraryCount > 0) calibratedCount.toFloat() / totalLibraryCount else 0f },
+                color = GildedGold,
+                trackColor = VellumPageShade,
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+            )
+
+            if (currentBook == null) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("All $totalLibraryCount Play Books Calibrated!", fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onRevealRecommendationsNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldClothBinding, contentColor = BrightFoilGold)
+                    ) {
+                        Text("Open Your Personalized Recommendations", fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                FlyOffPageTurnCard(
+                    book = currentBook,
+                    badgeText = "YOUR PLAY BOOKS • ${currentBook.genre}",
+                    whyRecommendedText = null,
+                    showInlineSynopsis = true,
+                    rightStampLabel = "LOVED IT ♥",
+                    leftStampLabel = "NOT FOR ME ✕",
+                    onCompletedSwipeLeft = { onSwipeCalibration(currentBook, false) },
+                    onCompletedSwipeRight = { onSwipeCalibration(currentBook, true) },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { onSwipeCalibration(currentBook, false) },
+                        border = BorderStroke(1.5.dp, CrimsonSilkRibbon),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = CrimsonSilkRibbon)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Not For Me", color = CrimsonSilkRibbon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = { onMarkYetToRead(currentBook) },
+                        border = BorderStroke(1.dp, InkSepiaMuted),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Yet to Read", color = InkCharcoal, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = { onSwipeCalibration(currentBook, true) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldClothBinding, contentColor = BrightFoilGold),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Favorite, contentDescription = null, tint = BrightFoilGold)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Loved It", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -466,17 +929,13 @@ fun CornerFiligreeOverlay(modifier: Modifier = Modifier) {
         val pad = 10.dp.toPx()
         val len = 24.dp.toPx()
         val gold = GildedGold.copy(alpha = 0.55f)
-        // Top-Left
         drawLine(gold, Offset(pad, pad), Offset(pad + len, pad), strokeWidth = 1.5.dp.toPx())
         drawLine(gold, Offset(pad, pad), Offset(pad, pad + len), strokeWidth = 1.5.dp.toPx())
         drawCircle(gold, radius = 2.5.dp.toPx(), center = Offset(pad + 6.dp.toPx(), pad + 6.dp.toPx()), style = stroke)
-        // Top-Right
         drawLine(gold, Offset(size.width - pad, pad), Offset(size.width - pad - len, pad), strokeWidth = 1.5.dp.toPx())
         drawLine(gold, Offset(size.width - pad, pad), Offset(size.width - pad, pad + len), strokeWidth = 1.5.dp.toPx())
-        // Bottom-Left
         drawLine(gold, Offset(pad, size.height - pad), Offset(pad + len, size.height - pad), strokeWidth = 1.5.dp.toPx())
         drawLine(gold, Offset(pad, size.height - pad), Offset(pad, size.height - pad - len), strokeWidth = 1.5.dp.toPx())
-        // Bottom-Right
         drawLine(gold, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - len, size.height - pad), strokeWidth = 1.5.dp.toPx())
         drawLine(gold, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - len), strokeWidth = 1.5.dp.toPx())
     }
@@ -484,17 +943,11 @@ fun CornerFiligreeOverlay(modifier: Modifier = Modifier) {
 
 @Composable
 fun IlluminatedCoverOnboarding(
+    isSyncing: Boolean,
+    syncMessage: String,
     onConnectGoogleOAuth: () -> Unit,
-    onOpenFolio: () -> Unit
+    onStartWithStarterLibrary: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "motes")
-    val shimmerAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "shimmer"
-    )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -503,14 +956,13 @@ fun IlluminatedCoverOnboarding(
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Hardcover Front Board
         Box(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(26.dp))
                 .background(Brush.verticalGradient(listOf(EmeraldClothBinding, DeepLeatherTrim)))
-                .border(2.dp, GildedGold.copy(alpha = shimmerAlpha), RoundedCornerShape(26.dp))
+                .border(2.dp, GildedGold, RoundedCornerShape(26.dp))
                 .padding(28.dp)
         ) {
             CornerFiligreeOverlay()
@@ -521,7 +973,7 @@ fun IlluminatedCoverOnboarding(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
             ) {
                 Text(
-                    "ILLUMINATED FIRST EDITION",
+                    "ILLUMINATED MASTER FOLIO",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = BrightFoilGold,
@@ -548,32 +1000,37 @@ fun IlluminatedCoverOnboarding(
                 )
 
                 Text(
-                    "Open your personal library folio. Sync your Google Play Books, describe how each story felt in plain words, and turn pages to discover your next unforgettable read—with every preference saved automatically.",
+                    "First, we import your entire Google Play Books library with real covers. Next, you swipe right and left on your own books so PageSwipe learns your exact taste before recommending your next read.",
                     fontSize = 14.sp,
                     lineHeight = 21.sp,
-                    color = VellumPageIvory.copy(alpha = 0.82f)
+                    color = VellumPageIvory.copy(alpha = 0.85f)
                 )
 
-                Spacer(Modifier.height(6.dp))
+                if (isSyncing) {
+                    CircularProgressIndicator(color = BrightFoilGold)
+                    if (syncMessage.isNotEmpty()) {
+                        Text(syncMessage, color = BrightFoilGold, fontSize = 13.sp)
+                    }
+                } else {
+                    Button(
+                        onClick = onConnectGoogleOAuth,
+                        colors = ButtonDefaults.buttonColors(containerColor = BrightFoilGold, contentColor = Color.Black),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import All My Google Play Books", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
 
-                Button(
-                    onClick = onConnectGoogleOAuth,
-                    colors = ButtonDefaults.buttonColors(containerColor = BrightFoilGold, contentColor = Color.Black),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
-                ) {
-                    Icon(Icons.Rounded.Sync, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Connect Google Play Books", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
-
-                OutlinedButton(
-                    onClick = onOpenFolio,
-                    border = BorderStroke(1.dp, BrightFoilGold.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Text("Open Folio With Play Books Shelves", color = BrightFoilGold, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(
+                        onClick = onStartWithStarterLibrary,
+                        border = BorderStroke(1.dp, BrightFoilGold.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Text("Calibrate With Starter Shelf", color = BrightFoilGold, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -585,15 +1042,15 @@ fun IlluminatedBookHeader(
     isUnfolded: Boolean,
     isTabletopPosture: Boolean,
     libraryCount: Int,
-    bagCount: Int,
+    remainingSuggestions: Int,
     onAddBook: () -> Unit,
-    onSwitchScope: () -> Unit
+    onRecalibrate: () -> Unit
 ) {
     Surface(color = VellumPageShade, shadowElevation = 2.dp) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -608,14 +1065,14 @@ fun IlluminatedBookHeader(
                 ) {
                     Text("P", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 20.sp, color = BrightFoilGold)
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Column {
                     Text("PageSwipe", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = InkCharcoal)
                     Text(
                         when {
-                            isTabletopPosture -> "Tabletop Folio • Saved On-Device"
-                            isUnfolded -> "2:1 Open Book Spread • $libraryCount Volumes"
-                            else -> "Pocket Edition • $libraryCount Books • $bagCount Saved"
+                            isTabletopPosture -> "Tabletop Folio • $remainingSuggestions Matches"
+                            isUnfolded -> "2:1 Open Book Spread • $remainingSuggestions Matches"
+                            else -> "$libraryCount Library Books • $remainingSuggestions Matches"
                         },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -624,7 +1081,7 @@ fun IlluminatedBookHeader(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(end = 26.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(end = 24.dp)) {
                 FilledTonalIconButton(
                     onClick = onAddBook,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = GildedGold.copy(alpha = 0.2f)),
@@ -633,229 +1090,13 @@ fun IlluminatedBookHeader(
                     Icon(Icons.Rounded.Add, contentDescription = "Add Book", tint = InkCharcoal, modifier = Modifier.size(18.dp))
                 }
                 OutlinedButton(
-                    onClick = onSwitchScope,
+                    onClick = onRecalibrate,
                     border = BorderStroke(1.dp, GildedGold),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("Aisle", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = InkCharcoal)
+                    Text("Swipe Taste", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = InkCharcoal)
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun IlluminatedShelvesSpread(
-    isUnfolded: Boolean,
-    books: List<BookVolume>,
-    syncNote: String,
-    onSelectBookForVibe: (BookVolume) -> Unit,
-    onProceedToNextRead: () -> Unit
-) {
-    val categorized = remember(books) { books.groupBy { it.genre } }
-    val unratedCount = books.count { it.vibe == ShelfVibe.UNRATED }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(if (isUnfolded) 22.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
-        item {
-            Surface(
-                color = VellumPageShade,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, GildedGold.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("CHAPTER I • YOUR PLAY BOOKS LIBRARY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = GildedGold, letterSpacing = 1.2.sp)
-                        if (syncNote.isNotEmpty()) {
-                            Text(syncNote, fontSize = 10.sp, color = ForestInkGreen, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    Text(
-                        "Tap any collector's volume below to tell us how it felt in plain words—your ratings stay saved permanently.",
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 17.sp,
-                        lineHeight = 23.sp,
-                        color = InkCharcoal
-                    )
-                    Button(
-                        onClick = onProceedToNextRead,
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldClothBinding, contentColor = BrightFoilGold),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            if (unratedCount > 0) "Turn to Curator's Desk ($unratedCount unrated)" else "Turn to Curator's Desk",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-            }
-        }
-
-        categorized.forEach { (genre, shelfBooks) ->
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(genre, fontFamily = FontFamily.Serif, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkCharcoal)
-                        Text("${shelfBooks.size} editions", fontSize = 12.sp, color = InkSepiaMuted)
-                    }
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(shelfBooks, key = { it.id }) { book ->
-                            CollectorHardcoverVolume(book = book, onClick = { onSelectBookForVibe(book) })
-                        }
-                    }
-
-                    HorizontalDivider(color = GildedGold.copy(alpha = 0.35f), thickness = 1.5.dp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun CollectorHardcoverVolume(book: BookVolume, onClick: () -> Unit) {
-    val badgeBg = when (book.vibe) {
-        ShelfVibe.LOVED -> Color(0xFFFEF3C7)
-        ShelfVibe.GOOD -> Color(0xFFDCFCE7)
-        ShelfVibe.TOO_SLOW -> Color(0xFFFFE4E6)
-        ShelfVibe.YET_TO_READ -> Color(0xFFDBEAFE)
-        ShelfVibe.UNRATED -> Color(0xFFE7E5E4)
-    }
-    val badgeInk = when (book.vibe) {
-        ShelfVibe.LOVED -> Color(0xFF92400E)
-        ShelfVibe.GOOD -> Color(0xFF166534)
-        ShelfVibe.TOO_SLOW -> Color(0xFF9F1239)
-        ShelfVibe.YET_TO_READ -> Color(0xFF1E40AF)
-        ShelfVibe.UNRATED -> InkSepiaMuted
-    }
-
-    Column(
-        modifier = Modifier
-            .width(168.dp)
-            .shadow(4.dp, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .background(VellumPageShade)
-            .border(1.dp, GildedGold.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-            .clickable { onClick() }
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Hardcover book with raised spine bands and gold foil border
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(152.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(book.bindingColor)
-                .border(1.dp, book.foilColor.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-        ) {
-            // Raised spine ribs
-            Column(
-                modifier = Modifier
-                    .width(12.dp)
-                    .fillMaxHeight()
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .padding(vertical = 14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                repeat(4) {
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(book.foilColor.copy(alpha = 0.8f)))
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f).fillMaxHeight().padding(10.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    book.title,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    color = VellumPageIvory
-                )
-                Column {
-                    Text(book.author, fontSize = 11.sp, color = book.foilColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${book.pages}p • ${book.pacing}", fontSize = 9.sp, color = VellumPageIvory.copy(alpha = 0.7f))
-                }
-            }
-        }
-
-        Surface(color = badgeBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Text(
-                book.vibe.badge,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = badgeInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ConversationalVibeSheet(
-    book: BookVolume,
-    onDismiss: () -> Unit,
-    onSelectVibe: (ShelfVibe) -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = VellumPageIvory,
-        contentColor = InkCharcoal
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("READER'S IMPRESSION", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GildedGold, letterSpacing = 1.2.sp)
-            Text(book.title, fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("by ${book.author} • ${book.genre}", fontSize = 13.sp, color = InkSepiaMuted)
-
-            val options = listOf(
-                ShelfVibe.LOVED to "🔥",
-                ShelfVibe.GOOD to "☕",
-                ShelfVibe.TOO_SLOW to "🐢",
-                ShelfVibe.YET_TO_READ to "🔖"
-            )
-
-            options.forEach { (vibe, emoji) ->
-                val isSelected = book.vibe == vibe
-                Surface(
-                    onClick = { onSelectVibe(vibe) },
-                    color = if (isSelected) GildedGold.copy(alpha = 0.22f) else VellumPageShade,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, if (isSelected) GildedGold else GildedGold.copy(alpha = 0.3f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(emoji, fontSize = 20.sp)
-                        Text(vibe.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkCharcoal)
-                    }
-                }
-            }
-            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -881,75 +1122,30 @@ fun IlluminatedCuratorSpread(
     onTurnDecision: (RecommendationEngine.RankedMatch, Boolean) -> Unit,
     onResetDeck: () -> Unit
 ) {
-    if (scope == DiscoveryScope.UNDECIDED) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Column(modifier = Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("CHAPTER II • THE CURATOR'S DESK", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GildedGold, letterSpacing = 1.3.sp)
-                Text(
-                    "Shall we pick from your unread Play Books or explore new volumes outside your library?",
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 32.sp,
-                    color = InkCharcoal
-                )
-
-                Surface(
-                    onClick = { onChooseScope(DiscoveryScope.INSIDE_PLAY_BOOKS) },
-                    color = VellumPageShade,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.5.dp, ForestInkGreen.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Inventory2, contentDescription = null, tint = ForestInkGreen, modifier = Modifier.size(30.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Inside My Play Books Library", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = InkCharcoal)
-                            Text("Surface unread books already waiting on your shelves.", fontSize = 13.sp, color = InkSepiaMuted)
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = { onChooseScope(DiscoveryScope.OUTSIDE_STOREFRONT) },
-                    color = VellumPageShade,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.5.dp, GildedGold),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = GildedGold, modifier = Modifier.size(30.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Outside My Library (New Recommendations)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = InkCharcoal)
-                            Text("Turn pages through curated matches tailored to your shelf DNA.", fontSize = 13.sp, color = InkSepiaMuted)
-                        }
-                    }
-                }
-            }
-        }
-        return
-    }
-
     val topMatch = matches.firstOrNull()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = if (isUnfolded) 20.dp else 14.dp, vertical = 12.dp),
+            .padding(horizontal = if (isUnfolded) 20.dp else 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Multi-axis Filter Strip
+        // Scope Switcher + Multi-axis Filter Strip
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            FilterChip(
+                selected = scope == DiscoveryScope.OUTSIDE_STOREFRONT,
+                onClick = { onChooseScope(DiscoveryScope.OUTSIDE_STOREFRONT) },
+                label = { Text("New Suggestions", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            )
+            FilterChip(
+                selected = scope == DiscoveryScope.INSIDE_PLAY_BOOKS,
+                onClick = { onChooseScope(DiscoveryScope.INSIDE_PLAY_BOOKS) },
+                label = { Text("Unread in Play Books", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            )
             FilterChip(selected = selectedGenreFilter == null, onClick = { onChangeGenreFilter(null) }, label = { Text("All Genres", fontSize = 11.sp) })
             availableGenres.forEach { g ->
                 FilterChip(
@@ -972,13 +1168,6 @@ fun IlluminatedCuratorSpread(
                     label = { Text(lf.label, fontSize = 11.sp) }
                 )
             }
-            MoodFilter.entries.filter { it != MoodFilter.ALL }.forEach { mf ->
-                FilterChip(
-                    selected = moodFilter == mf,
-                    onClick = { onChangeMoodFilter(if (moodFilter == mf) MoodFilter.ALL else mf) },
-                    label = { Text(mf.label, fontSize = 11.sp) }
-                )
-            }
         }
 
         if (topMatch == null) {
@@ -993,14 +1182,13 @@ fun IlluminatedCuratorSpread(
                     onClick = onResetDeck,
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldClothBinding, contentColor = BrightFoilGold)
                 ) {
-                    Text("Reset Folio & Filters", fontWeight = FontWeight.Bold)
+                    Text("Reset Deck & Filters", fontWeight = FontWeight.Bold)
                 }
             }
             return
         }
 
         if (isUnfolded && !isTabletopPosture) {
-            // 2:1 Open Book Spread with Center Spine Gutter
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -1009,11 +1197,15 @@ fun IlluminatedCuratorSpread(
                     modifier = Modifier.weight(2f).fillMaxHeight(),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    PageTurnVellumFolio(
-                        match = topMatch,
-                        showInlineDetails = false,
-                        onTurnLeft = { onTurnDecision(topMatch, false) },
-                        onTurnRight = { onTurnDecision(topMatch, true) },
+                    FlyOffPageTurnCard(
+                        book = topMatch.book,
+                        badgeText = "${topMatch.book.genre} • ${topMatch.matchPercent}% Match",
+                        whyRecommendedText = null,
+                        showInlineSynopsis = false,
+                        rightStampLabel = "BOOKMARKED ♥",
+                        leftStampLabel = "NEXT PAGE ✕",
+                        onCompletedSwipeLeft = { onTurnDecision(topMatch, false) },
+                        onCompletedSwipeRight = { onTurnDecision(topMatch, true) },
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = 10.dp)
                     )
                     PageTurnActionBar(
@@ -1024,7 +1216,6 @@ fun IlluminatedCuratorSpread(
                     )
                 }
 
-                // Center Spine Gutter Shadow
                 Box(
                     modifier = Modifier
                         .width(6.dp)
@@ -1036,7 +1227,6 @@ fun IlluminatedCuratorSpread(
                         )
                 )
 
-                // Right Margin Page (1 part): Guaranteed Synopsis & Why Recommended
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1066,7 +1256,7 @@ fun IlluminatedCuratorSpread(
                         border = BorderStroke(1.dp, GildedGold.copy(alpha = 0.45f))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${topMatch.matchPercent}% Shelf DNA Match", fontWeight = FontWeight.Bold, color = Color(0xFF92400E), fontSize = 13.sp)
+                            Text("${topMatch.matchPercent}% Shelf Taste Match", fontWeight = FontWeight.Bold, color = Color(0xFF92400E), fontSize = 13.sp)
                             Text(topMatch.dynamicReason, fontSize = 13.sp, lineHeight = 19.sp, color = InkCharcoal)
                             Text("Anchored on: ${topMatch.anchorBooks}", fontSize = 11.sp, color = ForestInkGreen, fontWeight = FontWeight.Bold)
                         }
@@ -1077,12 +1267,15 @@ fun IlluminatedCuratorSpread(
                 }
             }
         } else {
-            // Compact Cover View: Both Synopsis AND Why Recommended always visible on the vellum page
-            PageTurnVellumFolio(
-                match = topMatch,
-                showInlineDetails = true,
-                onTurnLeft = { onTurnDecision(topMatch, false) },
-                onTurnRight = { onTurnDecision(topMatch, true) },
+            FlyOffPageTurnCard(
+                book = topMatch.book,
+                badgeText = "${topMatch.book.genre} • ${topMatch.matchPercent}% Match",
+                whyRecommendedText = topMatch.dynamicReason,
+                showInlineSynopsis = true,
+                rightStampLabel = "BOOKMARKED ♥",
+                leftStampLabel = "NEXT PAGE ✕",
+                onCompletedSwipeLeft = { onTurnDecision(topMatch, false) },
+                onCompletedSwipeRight = { onTurnDecision(topMatch, true) },
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
             PageTurnActionBar(
@@ -1091,141 +1284,6 @@ fun IlluminatedCuratorSpread(
                 onPass = { onTurnDecision(topMatch, false) },
                 onSave = { onTurnDecision(topMatch, true) }
             )
-        }
-    }
-}
-
-@Composable
-fun PageTurnVellumFolio(
-    match: RecommendationEngine.RankedMatch,
-    showInlineDetails: Boolean,
-    onTurnLeft: () -> Unit,
-    onTurnRight: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val book = match.book
-    var dragX by remember(book.id) { mutableFloatStateOf(0f) }
-    val springX by animateFloatAsState(
-        targetValue = dragX,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "pageCurlX"
-    )
-
-    // 3D Page-Turn Rotation & Specular Sheen
-    val rotateYAngle = (springX / 28f).coerceIn(-18f, 18f)
-
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                translationX = springX * 0.65f
-                rotationY = rotateYAngle
-                rotationZ = (springX / 48f).coerceIn(-8f, 8f)
-                cameraDistance = 14f * density
-            }
-            .shadow(8.dp, RoundedCornerShape(22.dp))
-            .clip(RoundedCornerShape(22.dp))
-            .background(VellumPageIvory)
-            .border(1.5.dp, GildedGold.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
-            .pointerInput(book.id) {
-                detectDragGestures(
-                    onDragEnd = {
-                        when {
-                            dragX > 160f -> onTurnRight()
-                            dragX < -160f -> onTurnLeft()
-                            else -> dragX = 0f
-                        }
-                    },
-                    onDrag = { change, amount ->
-                        change.consume()
-                        dragX += amount.x
-                    }
-                )
-            }
-    ) {
-        CornerFiligreeOverlay()
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(if (showInlineDetails) 18.dp else 26.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    color = EmeraldClothBinding,
-                    shape = CircleShape
-                ) {
-                    Text(
-                        "${book.genre} • ${match.matchPercent}%",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        fontSize = 11.sp,
-                        color = BrightFoilGold,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (springX > 40f) {
-                    Surface(color = Color(0xFFDCFCE7), border = BorderStroke(1.dp, ForestInkGreen), shape = RoundedCornerShape(8.dp)) {
-                        Text("BOOKMARKED", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ForestInkGreen)
-                    }
-                } else if (springX < -40f) {
-                    Surface(color = Color(0xFFFFE4E6), border = BorderStroke(1.dp, CrimsonSilkRibbon), shape = RoundedCornerShape(8.dp)) {
-                        Text("TURN PAGE", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontWeight = FontWeight.Bold, fontSize = 11.sp, color = CrimsonSilkRibbon)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    book.title,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = if (showInlineDetails) 24.sp else 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = if (showInlineDetails) 30.sp else 38.sp,
-                    color = InkCharcoal
-                )
-                Text(
-                    "by ${book.author}  •  ${book.pages} pages  •  ${book.pacing}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = InkSepiaMuted
-                )
-
-                if (showInlineDetails) {
-                    HorizontalDivider(color = GildedGold.copy(alpha = 0.3f), modifier = Modifier.padding(vertical = 4.dp))
-
-                    Text("SYNOPSIS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = GildedGold, letterSpacing = 1.sp)
-                    Text(book.synopsis, fontSize = 13.sp, lineHeight = 19.sp, color = InkCharcoal)
-
-                    Surface(
-                        color = Color(0xFFFEF3C7),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, GildedGold.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("WHY RECOMMENDED", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF92400E), letterSpacing = 1.sp)
-                            Text(match.dynamicReason, fontSize = 12.sp, lineHeight = 17.sp, color = InkCharcoal)
-                        }
-                    }
-                } else {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        if (book.isOwnedInPlayBooks) "Owned in your Play Books library • Turn page right to bookmark"
-                        else "${book.storeTag} • Turn page right to save to your Reading Bag",
-                        fontSize = 13.sp,
-                        color = ForestInkGreen,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
         }
     }
 }
@@ -1259,7 +1317,7 @@ fun PageTurnActionBar(
         ) {
             Icon(Icons.Rounded.Close, contentDescription = null, tint = CrimsonSilkRibbon)
             Spacer(Modifier.width(6.dp))
-            Text("Turn Page", color = CrimsonSilkRibbon, fontWeight = FontWeight.Bold)
+            Text("Pass", color = CrimsonSilkRibbon, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(14.dp))
         Button(
@@ -1271,6 +1329,159 @@ fun PageTurnActionBar(
             Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = BrightFoilGold)
             Spacer(Modifier.width(6.dp))
             Text("Bookmark", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun IlluminatedShelvesSpread(
+    isUnfolded: Boolean,
+    books: List<BookVolume>,
+    syncNote: String,
+    onReSyncGoogleBooks: () -> Unit,
+    onSelectBookForVibe: (BookVolume) -> Unit
+) {
+    val categorized = remember(books) { books.groupBy { it.genre } }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(if (isUnfolded) 22.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        item {
+            Surface(
+                color = VellumPageShade,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, GildedGold.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("YOUR PLAY BOOKS SHELVES (${books.size} VOLUMES)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = GildedGold, letterSpacing = 1.2.sp)
+                    if (syncNote.isNotEmpty()) {
+                        Text(syncNote, fontSize = 12.sp, color = ForestInkGreen, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "Tap any book cover below to adjust its rating or mark it Yet to Read.",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 16.sp,
+                        color = InkCharcoal
+                    )
+                    OutlinedButton(
+                        onClick = onReSyncGoogleBooks,
+                        border = BorderStroke(1.dp, GildedGold)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp), tint = InkCharcoal)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Re-Sync All Play Books Shelves", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = InkCharcoal)
+                    }
+                }
+            }
+        }
+
+        categorized.forEach { (genre, shelfBooks) ->
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(genre, fontFamily = FontFamily.Serif, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkCharcoal)
+                        Text("${shelfBooks.size} editions", fontSize = 12.sp, color = InkSepiaMuted)
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(shelfBooks, key = { it.id }) { book ->
+                            Column(
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(VellumPageShade)
+                                    .border(1.dp, GildedGold.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                    .clickable { onSelectBookForVibe(book) }
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RealBookCoverArtwork(
+                                    book = book,
+                                    modifier = Modifier.fillMaxWidth().height(165.dp)
+                                )
+                                Text(
+                                    book.title,
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = InkCharcoal
+                                )
+                                Surface(
+                                    color = Color(0xFFFEF3C7),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        book.vibe.badge,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF92400E)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = GildedGold.copy(alpha = 0.35f), thickness = 1.5.dp)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConversationalVibeSheet(
+    book: BookVolume,
+    onDismiss: () -> Unit,
+    onSelectVibe: (ShelfVibe) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = VellumPageIvory,
+        contentColor = InkCharcoal
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(book.title, fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("by ${book.author} • ${book.genre}", fontSize = 13.sp, color = InkSepiaMuted)
+
+            listOf(
+                ShelfVibe.LOVED to "🔥",
+                ShelfVibe.GOOD to "☕",
+                ShelfVibe.TOO_SLOW to "🐢",
+                ShelfVibe.YET_TO_READ to "🔖"
+            ).forEach { (vibe, emoji) ->
+                Surface(
+                    onClick = { onSelectVibe(vibe) },
+                    color = if (book.vibe == vibe) GildedGold.copy(alpha = 0.22f) else VellumPageShade,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, GildedGold.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(emoji, fontSize = 20.sp)
+                        Text(vibe.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkCharcoal)
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -1291,7 +1502,7 @@ fun BookmarkedReadingBagSpread(
             Icon(Icons.Rounded.Bookmarks, contentDescription = null, tint = GildedGold, modifier = Modifier.size(48.dp))
             Spacer(Modifier.height(12.dp))
             Text("No Bookmarked Editions Yet", fontFamily = FontFamily.Serif, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = InkCharcoal)
-            Text("Bookmark recommendations in the Curator's Desk—they stay saved here permanently.", fontSize = 13.sp, color = InkSepiaMuted)
+            Text("Swipe right on recommendations to save them here permanently.", fontSize = 13.sp, color = InkSepiaMuted)
         }
         return
     }
@@ -1309,25 +1520,23 @@ fun BookmarkedReadingBagSpread(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Checkbox(
-                        checked = book.completed,
-                        onCheckedChange = { onToggleComplete(book.id) }
-                    )
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Checkbox(checked = book.completed, onCheckedChange = { onToggleComplete(book.id) })
+                    RealBookCoverArtwork(book = book, modifier = Modifier.width(56.dp).height(84.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             book.title,
                             fontFamily = FontFamily.Serif,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             color = InkCharcoal,
                             textDecoration = if (book.completed) TextDecoration.LineThrough else null
                         )
-                        Text("${book.author} • ${book.genre} • ${book.pages}p", fontSize = 12.sp, color = InkSepiaMuted)
-                        Spacer(Modifier.height(8.dp))
+                        Text("${book.author} • ${book.pages}p", fontSize = 12.sp, color = InkSepiaMuted)
+                        Spacer(Modifier.height(6.dp))
                         Button(
                             onClick = { onOpenInPlayBooks(book) },
                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldClothBinding, contentColor = BrightFoilGold),
@@ -1336,7 +1545,7 @@ fun BookmarkedReadingBagSpread(
                         ) {
                             Text(
                                 if (book.isOwnedInPlayBooks) "Open in Play Books" else "Get on Google Play Books",
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }

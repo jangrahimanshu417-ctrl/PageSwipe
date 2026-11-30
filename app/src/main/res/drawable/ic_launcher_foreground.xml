@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gold Hardcover Outer Frame -->
+    <path
+        android:fillColor="#C59636"
+        android:pathData="M26,32 C26,29.8 27.8,28 30,28 L78,28 C80.2,28 82,29.8 82,32 L82,76 C82,78.2 80.2,80 78,80 L30,80 C27.8,80 26,78.2 26,76 Z" />
+    <!-- Left Ivory Vellum Page -->
+    <path
+        android:fillColor="#F7F2E7"
+        android:pathData="M30,31 L53,33 L53,75 L30,73 Z" />
+    <!-- Right Warm Parchment Page -->
+    <path
+        android:fillColor="#EFE6D2"
+        android:pathData="M55,33 L78,31 L78,73 L55,75 Z" />
+    <!-- Turning Golden Page Wing -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M54,33 C62,27 71,29 74,36 L74,70 C68,66 61,67 54,75 Z" />
+    <!-- Center Spine Crease -->
+    <path
+        android:strokeColor="#8C6218"
+        android:strokeWidth="1.5"
+        android:pathData="M54,32 L54,76" />
+    <!-- Crimson Silk Ribbon Bookmark -->
+    <path
+        android:fillColor="#B91C1C"
+        android:pathData="M62,28 L68,28 L68,54 L65,50 L62,54 Z" />
+    <!-- Ornamental Gold Lines on Left Page -->
+    <path
+        android:strokeColor="#C59636"
+        android:strokeWidth="1.4"
+        android:pathData="M35,41 L48,42 M35,47 L48,48 M35,53 L45,54" />
+    <!-- Gilded Compass Star -->
+    <path
+        android:fillColor="#E8C163"
+        android:pathData="M65,58 L66.5,62.5 L71,64 L66.5,65.5 L65,70 L63.5,65.5 L59,64 L63.5,62.5 Z" />
+</vector>
