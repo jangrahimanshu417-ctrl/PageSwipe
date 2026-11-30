@@ -12,8 +12,8 @@ android {
         applicationId = "com.pageswipe.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "11.0-Step2-Complete"
+        versionCode = 13
+        versionName = "11.0-Step2.1-Fixed"
     }
 
     buildTypes {

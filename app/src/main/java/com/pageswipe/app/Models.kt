@@ -98,7 +98,6 @@ data class ReadingPersonalityProfile(
 
 object Top100Catalog {
     val allTop100Books: List<BookVolume> = listOf(
-        // --- 1. FICTION & MAGIC (20) ---
         BookVolume("fm_1", "Harry Potter and the Sorcerer's Stone", "J.K. Rowling", BookThemeStyle.FICTION_MAGIC, "Fast & Enchanting", 309, "9780590353427",
             bindingColor = Color(0xFF4A151B), foilColor = Color(0xFFFCD34D),
             synopsis = "An orphaned boy discovers on his eleventh birthday that he is a wizard and enters Hogwarts School of Witchcraft and Wizardry.",
@@ -200,7 +199,6 @@ object Top100Catalog {
             whyMatch = "Accessible speculative premise with fast chapters.",
             opennessTrait = 84, cognitionTrait = 70, transportationTrait = 87, socialEmpathyTrait = 88, momentumTrait = 84),
 
-        // --- 2. THRILLERS & TWISTS (20) ---
         BookVolume("tt_1", "The Silent Patient", "Alex Michaelides", BookThemeStyle.THRILLERS_TWISTS, "Sharp & Twisty", 336, "9781250301697",
             bindingColor = Color(0xFF4C1420), foilColor = Color(0xFFFDA4AF),
             synopsis = "A famous painter shoots her husband five times and never speaks again—until a forensic therapist becomes obsessed with her motive.",
@@ -302,7 +300,6 @@ object Top100Catalog {
             whyMatch = "Sharp, irreverent dark humor with brisk pacing.",
             opennessTrait = 82, cognitionTrait = 76, transportationTrait = 89, socialEmpathyTrait = 80, momentumTrait = 92),
 
-        // --- 3. EMOTIONAL & HISTORICAL (20) ---
         BookVolume("eh_1", "The Stationery Shop of Tehran", "Marjan Kamali", BookThemeStyle.EMOTIONAL_HISTORICAL, "Rich & Heartfelt", 320, "9781489293572",
             bindingColor = Color(0xFF4A2B12), foilColor = Color(0xFFFCD34D),
             synopsis = "Separated on the eve of their marriage during the 1953 coup in Tehran, Roya and Bahman reunite sixty years later.",
@@ -404,7 +401,6 @@ object Top100Catalog {
             whyMatch = "Witty epistolary charm celebrating books and resilience.",
             opennessTrait = 82, cognitionTrait = 70, transportationTrait = 88, socialEmpathyTrait = 92, momentumTrait = 84),
 
-        // --- 4. LEADERSHIP & MIND (20) ---
         BookVolume("lm_1", "Extreme Ownership", "Jocko Willink & Leif Babin", BookThemeStyle.LEADERSHIP_MIND, "Crisp & Practical", 320, "9781250067050",
             bindingColor = Color(0xFF133A2E), foilColor = Color(0xFF6EE7B7),
             synopsis = "Navy SEAL combat leaders translate high-stakes battlefield lessons into clear accountability and decentralized command for teams.",
@@ -506,7 +502,6 @@ object Top100Catalog {
             whyMatch = "Engaging behavioral research on deliberate practice and stamina.",
             opennessTrait = 78, cognitionTrait = 86, transportationTrait = 82, socialEmpathyTrait = 82, momentumTrait = 86),
 
-        // --- 5. SCI-FI & BIG IDEAS (20) ---
         BookVolume("sf_1", "Dark Matter", "Blake Crouch", BookThemeStyle.SCIFI_BIG_IDEAS, "Breakneck", 342, "9781101904220",
             bindingColor = Color(0xFF17253B), foilColor = Color(0xFFE0B85A),
             synopsis = "Jason Dessen is abducted into an alternate version of his life and must navigate quantum superposition to return to his family.",
