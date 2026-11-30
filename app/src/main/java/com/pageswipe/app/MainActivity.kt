@@ -1,77 +1,1675 @@
 package com.pageswipe.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
+import coil.compose.SubcomposeAsyncImage
+import kotlinx.coroutines.launch
+import kotlin.math.cos
+import kotlin.math.sin
+
+data class ThemePalette(
+    val outerBackdrop: Color,
+    val bookCoverFrame: Color,
+    val pageSurface: Color,
+    val pageSecondary: Color,
+    val pageEdgeStack: Color,
+    val primaryText: Color,
+    val secondaryText: Color,
+    val accentGold: Color,
+    val accentHighlight: Color,
+    val positiveGreen: Color,
+    val negativeCrimson: Color
+)
+
+fun paletteForTheme(theme: AppVisualTheme): ThemePalette = when (theme) {
+    AppVisualTheme.CLEAN_MODERN -> ThemePalette(
+        outerBackdrop = Color(0xFFE7E5E0),
+        bookCoverFrame = Color(0xFF2C3531),
+        pageSurface = Color(0xFFFCFBF8),
+        pageSecondary = Color(0xFFF2EFE9),
+        pageEdgeStack = Color(0xFFDCD6C8),
+        primaryText = Color(0xFF18181B),
+        secondaryText = Color(0xFF52525B),
+        accentGold = Color(0xFF1F4E3D),
+        accentHighlight = Color(0xFFD9F99D),
+        positiveGreen = Color(0xFF15803D),
+        negativeCrimson = Color(0xFFB91C1C)
+    )
+    AppVisualTheme.VINTAGE_STUDY -> ThemePalette(
+        outerBackdrop = Color(0xFF141312),
+        bookCoverFrame = Color(0xFF24211E),
+        pageSurface = Color(0xFFE3DFD7),
+        pageSecondary = Color(0xFFD3CEC4),
+        pageEdgeStack = Color(0xFFB5AEA0),
+        primaryText = Color(0xFF1C1917),
+        secondaryText = Color(0xFF44403C),
+        accentGold = Color(0xFFB48327),
+        accentHighlight = Color(0xFFFDE68A),
+        positiveGreen = Color(0xFF166534),
+        negativeCrimson = Color(0xFF991B1B)
+    )
+    AppVisualTheme.CUSTOM_PHOTO -> ThemePalette(
+        outerBackdrop = Color(0xFF0B0F0E),
+        bookCoverFrame = Color(0xFF142620),
+        pageSurface = Color(0xFFF7F1E3).copy(alpha = 0.94f),
+        pageSecondary = Color(0xFFE6DCC4).copy(alpha = 0.95f),
+        pageEdgeStack = Color(0xFFD5C8AA),
+        primaryText = Color(0xFF1E1914),
+        secondaryText = Color(0xFF4A4238),
+        accentGold = Color(0xFFC59636),
+        accentHighlight = Color(0xFFEBC568),
+        positiveGreen = Color(0xFF14532D),
+        negativeCrimson = Color(0xFF991B1B)
+    )
+}
 
 class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
-            PageSwipeStep1Screen()
+            val windowSizeClass = calculateWindowSizeClass(this)
+            val config = LocalConfiguration.current
+            val layoutInfo by WindowInfoTracker.getOrCreate(this)
+                .windowLayoutInfo(this)
+                .collectAsState(initial = null)
+            val foldingFeature = layoutInfo?.displayFeatures
+                ?.filterIsInstance<FoldingFeature>()
+                ?.firstOrNull()
+
+            val isUnfolded = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact ||
+                config.screenWidthDp >= 600 ||
+                foldingFeature?.isSeparating == true
+
+            PageSwipeV11CompleteApp(isUnfolded = isUnfolded)
         }
     }
 }
 
 @Composable
-fun PageSwipeStep1Screen() {
-    var clicks by remember { mutableIntStateOf(0) }
+fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val initialBundle = remember { CompleteProfileVault.loadFromDevice(context) }
 
-    Surface(
+    var phase by remember { mutableStateOf(initialBundle.phase) }
+    var visualTheme by remember { mutableStateOf(initialBundle.visualTheme) }
+    var customBackdropUri by remember { mutableStateOf(initialBundle.customBackdropUri) }
+    var selectedStyles by remember { mutableStateOf(initialBundle.selectedStyles) }
+    var books by remember { mutableStateOf(initialBundle.books) }
+    var baselineDna by remember { mutableStateOf(initialBundle.baselineDna) }
+
+    var activeTab by remember { mutableIntStateOf(0) }
+    var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
+    var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
+    var statusToast by remember { mutableStateOf("") }
+
+    val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
+
+    LaunchedEffect(phase, visualTheme, customBackdropUri, selectedStyles, books, baselineDna) {
+        CompleteProfileVault.saveToDevice(
+            context,
+            CompleteProfileVault.AppStateBundle(
+                phase = phase,
+                visualTheme = visualTheme,
+                customBackdropUri = customBackdropUri,
+                selectedStyles = selectedStyles,
+                books = books,
+                baselineDna = baselineDna
+            )
+        )
+    }
+
+    val customImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            customBackdropUri = uri.toString()
+            visualTheme = AppVisualTheme.CUSTOM_PHOTO
+            statusToast = "Custom reading backdrop applied!"
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val json = CompleteProfileVault.serializeToJson(
+                    CompleteProfileVault.AppStateBundle(
+                        phase = phase,
+                        visualTheme = visualTheme,
+                        customBackdropUri = customBackdropUri,
+                        selectedStyles = selectedStyles,
+                        books = books,
+                        baselineDna = baselineDna
+                    )
+                )
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                statusToast = "Saved full backup locally! All books, ratings & Reading DNA included."
+            }.onFailure {
+                statusToast = "Could not save backup file."
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                val restored = CompleteProfileVault.deserializeFromJson(raw)
+                if (restored != null) {
+                    phase = restored.phase
+                    visualTheme = restored.visualTheme
+                    customBackdropUri = restored.customBackdropUri
+                    selectedStyles = restored.selectedStyles
+                    books = restored.books
+                    baselineDna = restored.baselineDna
+                    statusToast = "Backup restored! ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
+                } else {
+                    statusToast = "Invalid backup file format."
+                }
+            }.onFailure {
+                statusToast = "Could not read backup file."
+            }
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFF7F2E7)),
-        color = Color(0xFFF7F2E7)
+            .background(palette.outerBackdrop)
     ) {
-        Column(
+        if (visualTheme == AppVisualTheme.CUSTOM_PHOTO && !customBackdropUri.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = Uri.parse(customBackdropUri),
+                contentDescription = "Custom Reading Backdrop",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+        } else if (visualTheme == AppVisualTheme.VINTAGE_STUDY) {
+            VintageStudyAtmosphereOverlay()
+        }
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(if (isUnfolded) 12.dp else 6.dp)
+                .shadow(20.dp, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(24.dp))
+                .background(palette.bookCoverFrame)
+                .border(2.dp, palette.accentGold.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
+                .padding(6.dp)
         ) {
-            Text(
-                text = "PageSwipe",
-                fontFamily = FontFamily.Serif,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1A2421)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(end = 3.dp, bottom = 4.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.pageEdgeStack)
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Step 1: Clean Base Build",
-                fontSize = 14.sp,
-                color = Color(0xFF4A5550)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(end = 4.dp, bottom = 5.dp)
+                    .shadow(10.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.pageSurface)
+                    .border(1.dp, palette.accentGold.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+            ) {
+                when (phase) {
+                    AppPhase.STYLE_AND_THEME_SETUP -> {
+                        StyleAndThemeOnboardingScreen(
+                            palette = palette,
+                            selectedTheme = visualTheme,
+                            hasCustomPhoto = !customBackdropUri.isNullOrBlank(),
+                            selectedStyles = selectedStyles,
+                            onSelectTheme = { visualTheme = it },
+                            onPickCustomPhoto = { customImagePicker.launch(arrayOf("image/*")) },
+                            onToggleStyle = { style ->
+                                selectedStyles = if (style in selectedStyles && selectedStyles.size > 1) {
+                                    selectedStyles - style
+                                } else {
+                                    selectedStyles + style
+                                }
+                            },
+                            onRestoreBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onStartTop100 = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (baselineDna == null) {
+                                    baselineDna = ReadingDnaSnapshot.neutralBaseline
+                                }
+                                phase = AppPhase.TOP_100_CALIBRATION
+                            }
+                        )
+                    }
+
+                    AppPhase.TOP_100_CALIBRATION -> {
+                        val deck = remember(books, selectedStyles) {
+                            val matchingUnrated = books.filter {
+                                it.vibe == ShelfVibe.UNRATED && !it.isDismissed &&
+                                    (selectedStyles.isEmpty() || it.style in selectedStyles)
+                            }
+                            matchingUnrated.ifEmpty {
+                                books.filter { it.vibe == ShelfVibe.UNRATED && !it.isDismissed }
+                            }
+                        }
+                        val ratedCount = books.count { it.vibe != ShelfVibe.UNRATED }
+
+                        Top100CalibrationScreen(
+                            palette = palette,
+                            totalTop100Count = books.size,
+                            ratedCount = ratedCount,
+                            deck = deck,
+                            onWantToRead = { book ->
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                books = books.map {
+                                    if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ) else it
+                                }
+                            },
+                            onNotInterested = { book ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                books = books.map {
+                                    if (it.id == book.id) it.copy(isDismissed = true) else it
+                                }
+                            },
+                            onAlreadyRead = { book ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                alreadyReadDialogBook = book
+                            },
+                            onCompleteAndRevealDna = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                phase = AppPhase.MAIN_STUDIO
+                                activeTab = 1
+                            }
+                        )
+                    }
+
+                    AppPhase.MAIN_STUDIO -> {
+                        val recommendations = remember(books, selectedStyles) {
+                            ReadingDnaEngine.rankRecommendations(books, selectedStyles)
+                        }
+                        val liveDna = remember(books) { ReadingDnaEngine.computeDna(books) }
+                        val personality = remember(liveDna) { ReadingDnaEngine.derivePersonality(liveDna) }
+                        val wantList = remember(books) { books.filter { it.vibe == ShelfVibe.WANT_TO_READ } }
+
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            topBar = {
+                                StudioTopBar(
+                                    palette = palette,
+                                    visualTheme = visualTheme,
+                                    statusMessage = statusToast,
+                                    onClearStatus = { statusToast = "" },
+                                    onCycleTheme = {
+                                        visualTheme = when (visualTheme) {
+                                            AppVisualTheme.CLEAN_MODERN -> AppVisualTheme.VINTAGE_STUDY
+                                            AppVisualTheme.VINTAGE_STUDY -> AppVisualTheme.CUSTOM_PHOTO
+                                            AppVisualTheme.CUSTOM_PHOTO -> AppVisualTheme.CLEAN_MODERN
+                                        }
+                                        if (visualTheme == AppVisualTheme.CUSTOM_PHOTO && customBackdropUri.isNullOrBlank()) {
+                                            customImagePicker.launch(arrayOf("image/*"))
+                                        }
+                                    },
+                                    onSaveBackup = {
+                                        exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
+                                    },
+                                    onLoadBackup = {
+                                        importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                    },
+                                    onBackToTop100 = {
+                                        phase = AppPhase.TOP_100_CALIBRATION
+                                    }
+                                )
+                            },
+                            bottomBar = {
+                                NavigationBar(containerColor = palette.pageSecondary) {
+                                    NavigationBarItem(
+                                        selected = activeTab == 0,
+                                        onClick = { activeTab = 0 },
+                                        icon = { Icon(Icons.Rounded.AutoStories, contentDescription = null) },
+                                        label = { Text("For You (${recommendations.size})", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 1,
+                                        onClick = { activeTab = 1 },
+                                        icon = { Icon(Icons.Rounded.Psychology, contentDescription = null) },
+                                        label = { Text("Reading DNA", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 2,
+                                        onClick = { activeTab = 2 },
+                                        icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                        label = { Text("Add Books", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 3,
+                                        onClick = { activeTab = 3 },
+                                        icon = { Icon(Icons.Rounded.BookmarkAdded, contentDescription = null) },
+                                        label = { Text("Want (${wantList.size})", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        ) { innerPadding ->
+                            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                                when (activeTab) {
+                                    0 -> ForYouRecommendationsTab(
+                                        palette = palette,
+                                        selectedStyles = selectedStyles,
+                                        onToggleStyle = { st ->
+                                            selectedStyles = if (st in selectedStyles && selectedStyles.size > 1) {
+                                                selectedStyles - st
+                                            } else {
+                                                selectedStyles + st
+                                            }
+                                        },
+                                        recommendations = recommendations,
+                                        onWantToRead = { book ->
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            books = books.map {
+                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ) else it
+                                            }
+                                        },
+                                        onNotInterested = { book ->
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            books = books.map {
+                                                if (it.id == book.id) it.copy(isDismissed = true) else it
+                                            }
+                                        },
+                                        onAlreadyRead = { book ->
+                                            alreadyReadDialogBook = book
+                                        },
+                                        onResetDismissed = {
+                                            books = books.map { it.copy(isDismissed = false) }
+                                        }
+                                    )
+
+                                    1 -> ReadingDnaAndPersonalityTab(
+                                        palette = palette,
+                                        baselineDna = baselineDna ?: ReadingDnaSnapshot.neutralBaseline,
+                                        liveDna = liveDna,
+                                        personality = personality,
+                                        ratedBooks = books.filter { it.vibe != ShelfVibe.UNRATED },
+                                        onSaveBackup = {
+                                            exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
+                                        },
+                                        onGoToRecommendations = { activeTab = 0 }
+                                    )
+
+                                    2 -> PostCalibrationSearchAndAddTab(
+                                        palette = palette,
+                                        existingBooks = books,
+                                        defaultStyle = selectedStyles.firstOrNull() ?: BookThemeStyle.FICTION_MAGIC,
+                                        onAddAndRateBook = { newBook, vibe ->
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val existingIdx = books.indexOfFirst {
+                                                it.title.equals(newBook.title, ignoreCase = true)
+                                            }
+                                            books = if (existingIdx >= 0) {
+                                                books.mapIndexed { idx, b ->
+                                                    if (idx == existingIdx) b.copy(vibe = vibe, isDismissed = false) else b
+                                                }
+                                            } else {
+                                                listOf(newBook.copy(vibe = vibe, isUserAdded = true)) + books
+                                            }
+                                            statusToast = "Added "${newBook.title}" — Reading DNA updated!"
+                                        }
+                                    )
+
+                                    3 -> WantToReadShelfTab(
+                                        palette = palette,
+                                        wantBooks = wantList,
+                                        onMarkFinishedAndRate = { book ->
+                                            finishedWantBookPrompt = book
+                                        },
+                                        onRemoveFromWant = { id ->
+                                            books = books.map {
+                                                if (it.id == id) it.copy(vibe = ShelfVibe.UNRATED, completed = false) else it
+                                            }
+                                        },
+                                        onOpenInPlayBooks = { book ->
+                                            val q = Uri.encode("${book.title} ${book.author}")
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=$q&c=books"))
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    alreadyReadDialogBook?.let { target ->
+        RateBookVibeDialog(
+            palette = palette,
+            headline = "Already Read: "${target.title}"",
+            subtitle = "How was it? This immediately updates your Reading DNA & suggestions:",
+            onDismiss = { alreadyReadDialogBook = null },
+            onSelectVibe = { chosenVibe ->
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                books = books.map {
+                    if (it.id == target.id) it.copy(vibe = chosenVibe, isDismissed = false) else it
+                }
+                statusToast = "Reading DNA updated from "${target.title}"!"
+                alreadyReadDialogBook = null
+            }
+        )
+    }
+
+    finishedWantBookPrompt?.let { target ->
+        RateBookVibeDialog(
+            palette = palette,
+            headline = "Finished "${target.title}"!",
+            subtitle = "Rate how it felt so your Reading DNA evolves with every finished book:",
+            onDismiss = { finishedWantBookPrompt = null },
+            onSelectVibe = { chosenVibe ->
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                books = books.map {
+                    if (it.id == target.id) it.copy(vibe = chosenVibe, completed = true) else it
+                }
+                statusToast = "Completed & Reading DNA updated!"
+                finishedWantBookPrompt = null
+            }
+        )
+    }
+}
+
+@Composable
+fun VintageStudyAtmosphereOverlay() {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x55F59E0B), Color(0x22B45309), Color.Transparent),
+                center = Offset(size.width * 0.15f, size.height * 0.12f),
+                radius = size.width * 0.55f
+            ),
+            radius = size.width * 0.55f,
+            center = Offset(size.width * 0.15f, size.height * 0.12f)
+        )
+        val vinylCenter = Offset(size.width * 0.88f, size.height * 0.88f)
+        for (r in 40..180 step 18) {
+            drawCircle(
+                color = Color(0x28D6D3D1),
+                radius = r.dp.toPx(),
+                center = vinylCenter,
+                style = Stroke(width = 1.dp.toPx())
             )
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(
-                onClick = { clicks += 1 },
+        }
+    }
+}
+
+@Composable
+fun StyleAndThemeOnboardingScreen(
+    palette: ThemePalette,
+    selectedTheme: AppVisualTheme,
+    hasCustomPhoto: Boolean,
+    selectedStyles: Set<BookThemeStyle>,
+    onSelectTheme: (AppVisualTheme) -> Unit,
+    onPickCustomPhoto: () -> Unit,
+    onToggleStyle: (BookThemeStyle) -> Unit,
+    onRestoreBackup: () -> Unit,
+    onStartTop100: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("WELCOME TO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.4.sp)
+                Text("PageSwipe", fontFamily = FontFamily.Serif, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+            }
+            OutlinedButton(
+                onClick = onRestoreBackup,
+                border = BorderStroke(1.dp, palette.accentGold),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text(text = "Test Tap ($clicks)")
+                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.primaryText)
+                Spacer(Modifier.width(6.dp))
+                Text("Restore Backup", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+            }
+        }
+
+        Text(
+            "1. Pick the book styles you want to explore (like Fiction & Magic or Leadership):",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.primaryText
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BookThemeStyle.entries.forEach { style ->
+                val isSelected = style in selectedStyles
+                Surface(
+                    onClick = { onToggleStyle(style) },
+                    color = if (isSelected) palette.bookCoverFrame else palette.pageSecondary,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.5.dp, if (isSelected) palette.accentGold else palette.accentGold.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Text(style.emoji, fontSize = 20.sp)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    style.label,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = if (isSelected) Color.White else palette.primaryText
+                                )
+                                Text(
+                                    style.subtitle,
+                                    fontSize = 11.sp,
+                                    color = if (isSelected) Color.White.copy(alpha = 0.8f) else palette.secondaryText
+                                )
+                            }
+                        }
+                        Icon(
+                            if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = if (isSelected) palette.accentHighlight else palette.secondaryText
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = palette.accentGold.copy(alpha = 0.3f))
+
+        Text(
+            "2. Choose your reading room look:",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.primaryText
+        )
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppVisualTheme.entries.forEach { theme ->
+                val active = selectedTheme == theme
+                Surface(
+                    onClick = {
+                        onSelectTheme(theme)
+                        if (theme == AppVisualTheme.CUSTOM_PHOTO) {
+                            onPickCustomPhoto()
+                        }
+                    },
+                    color = if (active) palette.bookCoverFrame else palette.pageSecondary,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.5.dp, if (active) palette.accentGold else palette.accentGold.copy(alpha = 0.25f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            theme.label,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = if (active) Color.White else palette.primaryText
+                        )
+                        Text(
+                            if (theme == AppVisualTheme.CUSTOM_PHOTO && hasCustomPhoto) "Photo selected ✓" else theme.description,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = if (active) Color.White.copy(alpha = 0.8f) else palette.secondaryText
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        Button(
+            onClick = onStartTop100,
+            colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().height(54.dp)
+        ) {
+            Text("Start Top 100 Books — Build My Reading DNA", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+fun Top100CalibrationScreen(
+    palette: ThemePalette,
+    totalTop100Count: Int,
+    ratedCount: Int,
+    deck: List<BookVolume>,
+    onWantToRead: (BookVolume) -> Unit,
+    onNotInterested: (BookVolume) -> Unit,
+    onAlreadyRead: (BookVolume) -> Unit,
+    onCompleteAndRevealDna: () -> Unit
+) {
+    val current = deck.firstOrNull()
+    val next = deck.getOrNull(1)
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("TOP 100 BOOKS • BUILD YOUR READING PROFILE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
+                Text("$ratedCount of $totalTop100Count rated • Swipe or tap below", fontSize = 12.sp, color = palette.primaryText)
+            }
+            Button(
+                onClick = onCompleteAndRevealDna,
+                enabled = ratedCount >= 1,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(if (ratedCount >= 1) "See Reading DNA ($ratedCount)" else "Rate 1+ First", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { if (totalTop100Count > 0) ratedCount.toFloat() / totalTop100Count else 0f },
+            color = palette.accentGold,
+            trackColor = palette.pageSecondary,
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+        )
+
+        if (current == null) {
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("Top 100 Books Calibration Complete!", fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = onCompleteAndRevealDna,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight)
+                ) {
+                    Text("Reveal My Reading DNA & Recommendations", fontWeight = FontWeight.Bold)
+                }
+            }
+        } else {
+            BookSwipe3DDeckCard(
+                palette = palette,
+                book = current,
+                nextBook = next,
+                badgeText = "${current.style.emoji} ${current.style.label}",
+                matchNote = null,
+                onSwipeRight = { onWantToRead(current) },
+                onSwipeLeft = { onNotInterested(current) },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+
+            ThreeOptionActionButtons(
+                palette = palette,
+                onNotInterested = { onNotInterested(current) },
+                onAlreadyRead = { onAlreadyRead(current) },
+                onWantToRead = { onWantToRead(current) }
+            )
+        }
+    }
+}
+
+@Composable
+fun StudioTopBar(
+    palette: ThemePalette,
+    visualTheme: AppVisualTheme,
+    statusMessage: String,
+    onClearStatus: () -> Unit,
+    onCycleTheme: () -> Unit,
+    onSaveBackup: () -> Unit,
+    onLoadBackup: () -> Unit,
+    onBackToTop100: () -> Unit
+) {
+    Column {
+        Surface(color = palette.pageSecondary, shadowElevation = 3.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("PageSwipe", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = palette.primaryText)
+                    Text(visualTheme.label, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = palette.accentGold)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onCycleTheme, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Palette, contentDescription = "Switch Theme", tint = palette.primaryText, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onSaveBackup, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = "Save Local Backup", tint = palette.primaryText, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onLoadBackup, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = "Restore Backup", tint = palette.primaryText, modifier = Modifier.size(18.dp))
+                    }
+                    OutlinedButton(
+                        onClick = onBackToTop100,
+                        border = BorderStroke(1.dp, palette.accentGold),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Top 100", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                    }
+                }
+            }
+        }
+
+        if (statusMessage.isNotBlank()) {
+            Surface(color = Color(0xFFFEF3C7), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(statusMessage, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF92400E), modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClearStatus, contentPadding = PaddingValues(0.dp)) {
+                        Text("OK", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ForYouRecommendationsTab(
+    palette: ThemePalette,
+    selectedStyles: Set<BookThemeStyle>,
+    onToggleStyle: (BookThemeStyle) -> Unit,
+    recommendations: List<ReadingDnaEngine.RankedBook>,
+    onWantToRead: (BookVolume) -> Unit,
+    onNotInterested: (BookVolume) -> Unit,
+    onAlreadyRead: (BookVolume) -> Unit,
+    onResetDismissed: () -> Unit
+) {
+    val top = recommendations.firstOrNull()
+    val next = recommendations.getOrNull(1)
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BookThemeStyle.entries.forEach { st ->
+                val active = st in selectedStyles
+                FilterChip(
+                    selected = active,
+                    onClick = { onToggleStyle(st) },
+                    label = { Text("${st.emoji} ${st.label}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                )
+            }
+        }
+
+        if (top == null) {
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("You've reviewed all picks in these styles!", fontFamily = FontFamily.Serif, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onResetDismissed,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight)
+                ) {
+                    Text("Bring Back Passed Books", fontWeight = FontWeight.Bold)
+                }
+            }
+        } else {
+            BookSwipe3DDeckCard(
+                palette = palette,
+                book = top.book,
+                nextBook = next?.book,
+                badgeText = "${top.book.style.emoji} ${top.book.style.label} • ${top.matchPercent}% Match",
+                matchNote = top.reason,
+                onSwipeRight = { onWantToRead(top.book) },
+                onSwipeLeft = { onNotInterested(top.book) },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+
+            ThreeOptionActionButtons(
+                palette = palette,
+                onNotInterested = { onNotInterested(top.book) },
+                onAlreadyRead = { onAlreadyRead(top.book) },
+                onWantToRead = { onWantToRead(top.book) }
+            )
+        }
+    }
+}
+
+@Composable
+fun ReadingDnaAndPersonalityTab(
+    palette: ThemePalette,
+    baselineDna: ReadingDnaSnapshot,
+    liveDna: ReadingDnaSnapshot,
+    personality: ReadingPersonalityProfile,
+    ratedBooks: List<BookVolume>,
+    onSaveBackup: () -> Unit,
+    onGoToRecommendations: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Surface(
+                color = palette.bookCoverFrame,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.5.dp, palette.accentGold),
+                modifier = Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(20.dp))
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("YOUR READING PERSONALITY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentHighlight, letterSpacing = 1.4.sp)
+                    Text(personality.archetypeTitle, fontFamily = FontFamily.Serif, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Secondary Blend: ${personality.secondaryBlend}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accentHighlight)
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                    Text(personality.scientificSummary, fontSize = 13.sp, lineHeight = 19.sp, color = Color.White.copy(alpha = 0.92f))
+                    Text(personality.readerInsight, fontSize = 11.sp, lineHeight = 16.sp, color = Color.White.copy(alpha = 0.7f))
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = palette.pageSecondary,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("YOUR READING DNA (BEFORE VS. AFTER)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.1.sp)
+                            Text("Evolves live every time you rate or finish a book", fontSize = 12.sp, color = palette.secondaryText)
+                        }
+                        Surface(color = palette.bookCoverFrame, shape = CircleShape) {
+                            Text(
+                                "${liveDna.sampleSize} Books",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.accentHighlight
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Gray))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Before Calibration (50% Baseline)", fontSize = 11.sp, color = palette.secondaryText)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(palette.positiveGreen))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Your Calibrated DNA", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                        }
+                    }
+
+                    ReadingDnaRadarCanvas(
+                        baseline = baselineDna,
+                        current = liveDna,
+                        accentColor = palette.positiveGreen,
+                        gridColor = palette.primaryText.copy(alpha = 0.2f),
+                        modifier = Modifier.fillMaxWidth().height(230.dp)
+                    )
+
+                    val traits = listOf(
+                        Triple("Openness to Experience (Novelty & Worlds)", baselineDna.openness, liveDna.openness),
+                        Triple("Need for Cognition (Puzzles & Big Ideas)", baselineDna.needForCognition, liveDna.needForCognition),
+                        Triple("Narrative Transportation (Story Immersion)", baselineDna.narrativeTransportation, liveDna.narrativeTransportation),
+                        Triple("Social Cognition (Character Motives & Heart)", baselineDna.socialCognition, liveDna.socialCognition),
+                        Triple("Pacing Momentum (Fast Drive vs Slow-Burn)", baselineDna.pacingMomentum, liveDna.pacingMomentum)
+                    )
+
+                    traits.forEach { (label, beforeVal, afterVal) ->
+                        val delta = afterVal - beforeVal
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.primaryText, modifier = Modifier.weight(1f))
+                                Text(
+                                    "$beforeVal% → $afterVal% (${if (delta >= 0) "+$delta%" else "$delta%"})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (delta >= 0) palette.positiveGreen else palette.negativeCrimson
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { afterVal / 100f },
+                                color = palette.positiveGreen,
+                                trackColor = palette.pageSurface,
+                                modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onGoToRecommendations,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).height(48.dp)
+                ) {
+                    Text("See Recommendations", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onSaveBackup,
+                    border = BorderStroke(1.5.dp, palette.accentGold),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.primaryText)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save Local Backup", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = palette.primaryText)
+                }
+            }
+        }
+
+        if (ratedBooks.isNotEmpty()) {
+            item {
+                Text("YOUR RATED & SAVED BOOKS (${ratedBooks.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
+            }
+            items(ratedBooks, key = { it.id }) { b ->
+                Surface(
+                    color = palette.pageSecondary,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Book3DCover(b, Modifier.width(42.dp).height(62.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(b.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.primaryText)
+                            Text("${b.author} • ${b.style.label}", fontSize = 11.sp, color = palette.secondaryText)
+                        }
+                        Surface(color = Color(0xFFFEF3C7), shape = RoundedCornerShape(8.dp)) {
+                            Text(
+                                b.vibe.shortBadge,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReadingDnaRadarCanvas(
+    baseline: ReadingDnaSnapshot,
+    current: ReadingDnaSnapshot,
+    accentColor: Color,
+    gridColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val radius = minOf(cx, cy) * 0.78f
+        val axesCount = 5
+        val angleStep = (2.0 * Math.PI / axesCount).toFloat()
+        val startAngle = (-Math.PI / 2.0).toFloat()
+
+        for (ring in 1..4) {
+            val r = radius * (ring / 4f)
+            val webPath = Path()
+            for (i in 0 until axesCount) {
+                val a = startAngle + i * angleStep
+                val x = cx + r * cos(a)
+                val y = cy + r * sin(a)
+                if (i == 0) webPath.moveTo(x, y) else webPath.lineTo(x, y)
+            }
+            webPath.close()
+            drawPath(webPath, color = gridColor, style = Stroke(width = 1.dp.toPx()))
+        }
+
+        for (i in 0 until axesCount) {
+            val a = startAngle + i * angleStep
+            drawLine(
+                color = gridColor,
+                start = Offset(cx, cy),
+                end = Offset(cx + radius * cos(a), cy + radius * sin(a)),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
+
+        fun polygonFor(snap: ReadingDnaSnapshot): Path {
+            val vals = listOf(
+                snap.openness / 100f,
+                snap.needForCognition / 100f,
+                snap.narrativeTransportation / 100f,
+                snap.socialCognition / 100f,
+                snap.pacingMomentum / 100f
+            )
+            val p = Path()
+            for (i in 0 until axesCount) {
+                val a = startAngle + i * angleStep
+                val r = radius * vals[i].coerceIn(0.15f, 1f)
+                val x = cx + r * cos(a)
+                val y = cy + r * sin(a)
+                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+            }
+            p.close()
+            return p
+        }
+
+        val beforePath = polygonFor(baseline)
+        drawPath(beforePath, color = Color.Gray.copy(alpha = 0.22f))
+        drawPath(beforePath, color = Color.Gray, style = Stroke(width = 1.5.dp.toPx()))
+
+        val livePath = polygonFor(current)
+        drawPath(livePath, color = accentColor.copy(alpha = 0.28f))
+        drawPath(livePath, color = accentColor, style = Stroke(width = 2.5.dp.toPx()))
+    }
+}
+
+@Composable
+fun PostCalibrationSearchAndAddTab(
+    palette: ThemePalette,
+    existingBooks: List<BookVolume>,
+    defaultStyle: BookThemeStyle,
+    onAddAndRateBook: (BookVolume, ShelfVibe) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<BookVolume>>(emptyList()) }
+    var bookToRate by remember { mutableStateOf<BookVolume?>(null) }
+
+    val localMatches = remember(query, existingBooks) {
+        if (query.isBlank()) emptyList()
+        else existingBooks.filter {
+            it.title.contains(query, ignoreCase = true) || it.author.contains(query, ignoreCase = true)
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("SEARCH & ADD BOOKS YOU ALREADY READ", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.2.sp)
+        Text(
+            "Search any title or author you've read (paperback, Kindle, or Play Books) and rate it to sharpen your Reading DNA.",
+            fontSize = 12.sp,
+            color = palette.secondaryText
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Type a book title or author...", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    scope.launch {
+                        isSearching = true
+                        searchResults = PublicBookSearchService.searchBooks(query, defaultStyle)
+                        isSearching = false
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.height(54.dp)
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null)
+            }
+        }
+
+        if (isSearching) {
+            LinearProgressIndicator(color = palette.accentGold, modifier = Modifier.fillMaxWidth())
+        }
+
+        val combined = remember(localMatches, searchResults) {
+            val seenTitles = mutableSetOf<String>()
+            val out = mutableListOf<BookVolume>()
+            (localMatches + searchResults).forEach { b ->
+                val key = b.title.lowercase().trim()
+                if (seenTitles.add(key)) out.add(b)
+            }
+            out
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(combined, key = { it.id }) { book ->
+                Surface(
+                    color = palette.pageSecondary,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Book3DCover(book, Modifier.width(52.dp).height(76.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(book.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.primaryText)
+                            Text("${book.author} • ${book.style.label}", fontSize = 11.sp, color = palette.secondaryText)
+                            if (book.vibe != ShelfVibe.UNRATED) {
+                                Text("Current rating: ${book.vibe.shortBadge}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.positiveGreen)
+                            }
+                        }
+                        Button(
+                            onClick = { bookToRate = book },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(if (book.vibe == ShelfVibe.UNRATED) "+ Rate Read" else "Update", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    bookToRate?.let { target ->
+        RateBookVibeDialog(
+            palette = palette,
+            headline = "Rate "${target.title}"",
+            subtitle = "Adding this rating updates your Reading DNA & recommendations:",
+            onDismiss = { bookToRate = null },
+            onSelectVibe = { chosenVibe ->
+                onAddAndRateBook(target, chosenVibe)
+                bookToRate = null
+            }
+        )
+    }
+}
+
+@Composable
+fun WantToReadShelfTab(
+    palette: ThemePalette,
+    wantBooks: List<BookVolume>,
+    onMarkFinishedAndRate: (BookVolume) -> Unit,
+    onRemoveFromWant: (String) -> Unit,
+    onOpenInPlayBooks: (BookVolume) -> Unit
+) {
+    if (wantBooks.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                "Swipe right (Want to Read) on any book in Top 100 or For You to save it here.",
+                color = palette.secondaryText,
+                fontSize = 14.sp
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(wantBooks, key = { it.id }) { b ->
+            Surface(
+                color = palette.pageSecondary,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Book3DCover(b, Modifier.width(56.dp).height(84.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            b.title,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = palette.primaryText,
+                            textDecoration = if (b.completed) TextDecoration.LineThrough else null
+                        )
+                        Text("${b.author} • ${b.pages}p", fontSize = 12.sp, color = palette.secondaryText)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = { onMarkFinishedAndRate(b) },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.positiveGreen, contentColor = Color.White),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Finished & Rate", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenInPlayBooks(b) },
+                                border = BorderStroke(1.dp, palette.accentGold),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Find Book", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                            }
+                        }
+                    }
+                    IconButton(onClick = { onRemoveFromWant(b.id) }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = palette.secondaryText)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ThreeOptionActionButtons(
+    palette: ThemePalette,
+    onNotInterested: () -> Unit,
+    onAlreadyRead: () -> Unit,
+    onWantToRead: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        OutlinedButton(
+            onClick = onNotInterested,
+            border = BorderStroke(1.5.dp, palette.negativeCrimson),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.height(50.dp)
+        ) {
+            Text("Not Interested", color = palette.negativeCrimson, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+        }
+
+        OutlinedButton(
+            onClick = onAlreadyRead,
+            border = BorderStroke(1.5.dp, palette.accentGold),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFFEF3C7)),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.height(50.dp)
+        ) {
+            Text("Already Read", color = Color(0xFF92400E), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+        }
+
+        Button(
+            onClick = onWantToRead,
+            colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.height(50.dp)
+        ) {
+            Text("Want to Read", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+fun RateBookVibeDialog(
+    palette: ThemePalette,
+    headline: String,
+    subtitle: String,
+    onDismiss: () -> Unit,
+    onSelectVibe: (ShelfVibe) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.pageSurface,
+        title = { Text(headline, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, color = palette.primaryText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(subtitle, fontSize = 12.sp, color = palette.secondaryText)
+                listOf(
+                    ShelfVibe.LOVED to "🔥 Loved it — couldn't put it down",
+                    ShelfVibe.GOOD to "☕ Liked it — solid read",
+                    ShelfVibe.TOO_SLOW to "🐢 Too slow / Didn't click"
+                ).forEach { (vibe, label) ->
+                    OutlinedButton(
+                        onClick = { onSelectVibe(vibe) },
+                        border = BorderStroke(1.dp, palette.accentGold),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.primaryText)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.secondaryText) }
+        }
+    )
+}
+
+@Composable
+fun Book3DCover(book: BookVolume, modifier: Modifier = Modifier) {
+    val coverUrl = remember(book.id, book.customCoverUrl, book.isbn) { book.resolvedCoverUrl() }
+    Box(
+        modifier = modifier.shadow(12.dp, RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 4.dp, top = 2.dp)
+                .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                .background(Brush.horizontalGradient(listOf(Color(0xFFC4B596), Color(0xFFF7F1E3), Color(0xFFD9CCB0))))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(end = 5.dp, bottom = 3.dp)
+                .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp))
+                .background(book.bindingColor)
+                .border(1.dp, book.foilColor.copy(alpha = 0.75f), RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp))
+        ) {
+            if (coverUrl != null) {
+                SubcomposeAsyncImage(
+                    model = coverUrl,
+                    contentDescription = book.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = { FallbackSpine(book) },
+                    error = { FallbackSpine(book) }
+                )
+            } else {
+                FallbackSpine(book)
+            }
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.horizontalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.45f),
+                        0.08f to Color.White.copy(alpha = 0.22f),
+                        0.14f to Color.Black.copy(alpha = 0.25f),
+                        0.22f to Color.Transparent,
+                        1.0f to Color.Black.copy(alpha = 0.2f)
+                    )
+                )
+            )
+        }
+    }
+}
+
+@Composable
+fun FallbackSpine(book: BookVolume) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(book.bindingColor).padding(10.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(book.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFF7F1E3), maxLines = 4, overflow = TextOverflow.Ellipsis)
+        Text(book.author, fontSize = 10.sp, color = book.foilColor, maxLines = 2)
+    }
+}
+
+@Composable
+fun BookSwipe3DDeckCard(
+    palette: ThemePalette,
+    book: BookVolume,
+    nextBook: BookVolume?,
+    badgeText: String,
+    matchNote: String?,
+    onSwipeRight: () -> Unit,
+    onSwipeLeft: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val offsetX = remember(book.id) { Animatable(0f) }
+
+    fun flyOff(right: Boolean) {
+        scope.launch {
+            offsetX.animateTo(
+                targetValue = if (right) 1450f else -1450f,
+                animationSpec = tween(durationMillis = 310, easing = FastOutSlowInEasing)
+            )
+            if (right) onSwipeRight() else onSwipeLeft()
+        }
+    }
+
+    val x = offsetX.value
+    val ratio = (kotlin.math.abs(x) / 550f).coerceIn(0f, 1f)
+
+    Box(modifier = modifier) {
+        if (nextBook != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .graphicsLayer {
+                        val s = 0.94f + (ratio * 0.06f)
+                        scaleX = s
+                        scaleY = s
+                        translationY = 14f * (1f - ratio)
+                    }
+                    .shadow(6.dp, RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(palette.pageSecondary)
+                    .border(1.dp, palette.accentGold.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = x
+                    rotationY = (x / 20f).coerceIn(-48f, 48f)
+                    rotationZ = (x / 34f).coerceIn(-16f, 16f)
+                    alpha = (1f - ratio * 0.4f).coerceIn(0.35f, 1f)
+                    cameraDistance = 13f * density
+                }
+                .shadow(16.dp, RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(palette.pageSurface)
+                .border(1.5.dp, palette.accentGold.copy(alpha = 0.8f), RoundedCornerShape(22.dp))
+                .pointerInput(book.id) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            when {
+                                offsetX.value > 145f -> flyOff(true)
+                                offsetX.value < -145f -> flyOff(false)
+                                else -> scope.launch {
+                                    offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                                }
+                            }
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            scope.launch { offsetX.snapTo(offsetX.value + amount.x) }
+                        }
+                    )
+                }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(color = palette.bookCoverFrame, shape = CircleShape) {
+                        Text(badgeText, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 11.sp, color = palette.accentHighlight, fontWeight = FontWeight.Bold)
+                    }
+                    if (x > 30f) {
+                        Surface(color = Color(0xFFDCFCE7), border = BorderStroke(1.5.dp, palette.positiveGreen), shape = RoundedCornerShape(8.dp)) {
+                            Text("WANT TO READ ♥", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontWeight = FontWeight.Black, fontSize = 11.sp, color = palette.positiveGreen)
+                        }
+                    } else if (x < -30f) {
+                        Surface(color = Color(0xFFFFE4E6), border = BorderStroke(1.5.dp, palette.negativeCrimson), shape = RoundedCornerShape(8.dp)) {
+                            Text("NOT INTERESTED ✕", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontWeight = FontWeight.Black, fontSize = 11.sp, color = palette.negativeCrimson)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Book3DCover(book = book, modifier = Modifier.width(114.dp).height(168.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(book.title, fontFamily = FontFamily.Serif, fontSize = 20.sp, fontWeight = FontWeight.Bold, lineHeight = 25.sp, color = palette.primaryText)
+                        Text("by ${book.author}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.secondaryText)
+                        Text("${book.pages} pages • ${book.pacing}", fontSize = 12.sp, color = palette.positiveGreen, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                HorizontalDivider(color = palette.accentGold.copy(alpha = 0.35f))
+                Text(book.synopsis, fontSize = 13.sp, lineHeight = 19.sp, color = palette.primaryText)
+
+                if (!matchNote.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFFEF3C7),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(matchNote, modifier = Modifier.padding(12.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF92400E))
+                    }
+                }
             }
         }
     }

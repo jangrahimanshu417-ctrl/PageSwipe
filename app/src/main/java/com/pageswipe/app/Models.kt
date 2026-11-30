@@ -839,7 +839,7 @@ object PublicBookSearchService {
 }
 
 object CompleteProfileVault {
-    private const val PREFS = "pageswipe_v10_complete_vault"
+    private const val PREFS = "pageswipe_v11_complete_vault"
     private const val KEY_FULL_JSON = "complete_state_json"
 
     data class AppStateBundle(
@@ -853,7 +853,7 @@ object CompleteProfileVault {
 
     fun serializeToJson(state: AppStateBundle): String {
         val root = JSONObject()
-        root.put("version", 10)
+        root.put("version", 11)
         root.put("phase", state.phase.name)
         root.put("visualTheme", state.visualTheme.name)
         root.put("customBackdropUri", state.customBackdropUri ?: "")
