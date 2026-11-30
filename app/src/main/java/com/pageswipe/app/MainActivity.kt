@@ -527,7 +527,7 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                                             } else {
                                                 listOf(newBook.copy(vibe = vibe, isUserAdded = true)) + books
                                             }
-                                            statusToast = "Added "${newBook.title}" — Reading DNA updated!"
+                                            statusToast = "Added ${newBook.title} — Reading DNA updated!"
                                         }
                                     )
 
@@ -561,7 +561,7 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
     alreadyReadDialogBook?.let { target ->
         RateBookVibeDialog(
             palette = palette,
-            headline = "Already Read: "${target.title}"",
+            headline = "Already Read: ${target.title}",
             subtitle = "How was it? This immediately updates your Reading DNA & suggestions:",
             onDismiss = { alreadyReadDialogBook = null },
             onSelectVibe = { chosenVibe ->
@@ -569,7 +569,7 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                 books = books.map {
                     if (it.id == target.id) it.copy(vibe = chosenVibe, isDismissed = false) else it
                 }
-                statusToast = "Reading DNA updated from "${target.title}"!"
+                statusToast = "Reading DNA updated from ${target.title}!"
                 alreadyReadDialogBook = null
             }
         )
@@ -578,7 +578,7 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
     finishedWantBookPrompt?.let { target ->
         RateBookVibeDialog(
             palette = palette,
-            headline = "Finished "${target.title}"!",
+            headline = "Finished ${target.title}!",
             subtitle = "Rate how it felt so your Reading DNA evolves with every finished book:",
             onDismiss = { finishedWantBookPrompt = null },
             onSelectVibe = { chosenVibe ->
@@ -1320,7 +1320,7 @@ fun PostCalibrationSearchAndAddTab(
     bookToRate?.let { target ->
         RateBookVibeDialog(
             palette = palette,
-            headline = "Rate "${target.title}"",
+            headline = "Rate ${target.title}",
             subtitle = "Adding this rating updates your Reading DNA & recommendations:",
             onDismiss = { bookToRate = null },
             onSelectVibe = { chosenVibe ->
