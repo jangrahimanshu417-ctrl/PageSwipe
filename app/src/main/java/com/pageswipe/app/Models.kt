@@ -3,6 +3,8 @@ package com.pageswipe.app
 import android.content.Context
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +28,14 @@ enum class PacingFilter(val label: String, val shortTag: String) {
     BREAKNECK("Breakneck Speed", "Breakneck")
 }
 
+enum class MoodContextFilter(val label: String, val badge: String) {
+    ALL("Any Mood", "Any"),
+    WEEKEND_BINGE("Weekend Binge", "⚡ <340p Fast"),
+    MIND_BENDER("Late-Night Mind-Bender", "🧠 High-Cognition"),
+    PALETTE_CLEANSER("Palette Cleanser", "🌿 Warm & Crisp"),
+    DEEP_NONFICTION("Deep Focus Ideas", "🧭 Strategy & Mind")
+}
+
 enum class AppVisualTheme(val label: String, val description: String) {
     CLEAN_MODERN("Clean & Modern", "Minimalist crisp book paper & calm contrast"),
     VINTAGE_STUDY("Vintage Study", "Aged gray vellum, brass lamp & vinyl record vibes"),
@@ -37,6 +47,7 @@ enum class ShelfVibe(val label: String, val shortBadge: String, val weight: Int)
     LOVED("Loved it — couldn't put it down", "Loved It", 5),
     GOOD("Liked it — solid read", "Liked It", 2),
     TOO_SLOW("Too slow / Didn't click", "Too Slow", -4),
+    DNF("Stopped Midway (DNF)", "Stopped Midway", -5),
     WANT_TO_READ("Want to read", "Want to Read", 2)
 }
 
@@ -58,6 +69,7 @@ data class BookVolume(
     val bindingColor: Color = Color(0xFF17253B),
     val foilColor: Color = Color(0xFFE0B85A),
     val synopsis: String,
+    val openingHook: String = "",
     val whyMatch: String = "",
     val reviewHighlights: List<String> = emptyList(),
     val ratingSummary: String = "",
@@ -67,6 +79,8 @@ data class BookVolume(
     val socialEmpathyTrait: Int = 70,
     val momentumTrait: Int = 80,
     val vibe: ShelfVibe = ShelfVibe.UNRATED,
+    val dnfPercent: Int? = null,
+    val isPinnedPriority: Boolean = false,
     val isDismissed: Boolean = false,
     val completed: Boolean = false,
     val isUserAdded: Boolean = false
@@ -85,6 +99,69 @@ data class BookVolume(
             p.contains("breakneck") || p.contains("binge") || p.contains("relentless") || m >= 88 -> PacingFilter.BREAKNECK
             else -> PacingFilter.FAST
         }
+    }
+
+    fun matchesMood(mood: MoodContextFilter): Boolean = when (mood) {
+        MoodContextFilter.ALL -> true
+        MoodContextFilter.WEEKEND_BINGE -> pages <= 360 && pacingCategory() != PacingFilter.SLOW_BURN
+        MoodContextFilter.MIND_BENDER -> cognitionTrait >= 78 && (style == BookThemeStyle.THRILLERS_TWISTS || style == BookThemeStyle.SCIFI_BIG_IDEAS)
+        MoodContextFilter.PALETTE_CLEANSER -> pages <= 350 && socialEmpathyTrait >= 75 && style != BookThemeStyle.THRILLERS_TWISTS
+        MoodContextFilter.DEEP_NONFICTION -> style == BookThemeStyle.LEADERSHIP_MIND
+    }
+
+    fun seriesRootKey(): String {
+        val clean = title.trim()
+        val lower = clean.lowercase()
+        return when {
+            lower.startsWith("harry potter") -> "harry potter"
+            lower.contains("wayward pines") || lower.startsWith("pines (") -> "wayward pines"
+            lower.contains("murderbot") || lower.startsWith("all systems red") -> "murderbot"
+            lower.contains("#") -> lower.substringBefore("(").substringBefore("#").trim()
+            lower.contains(":") -> lower.substringBefore(":").trim()
+            else -> lower
+        }
+    }
+
+    fun isPartOfNamedSeries(): Boolean {
+        val lower = title.lowercase()
+        return lower.startsWith("harry potter") ||
+            lower.contains("#") ||
+            lower.contains("wayward pines") ||
+            lower.contains("murderbot") ||
+            lower.contains(":")
+    }
+
+    fun greenAndRedFlags(): Pair<String, String> {
+        val highlights = effectiveReviewHighlights()
+        val green = when {
+            pacingCategory() == PacingFilter.BREAKNECK ->
+                "High-velocity chapters & rapid turning points ($pages pages)"
+            cognitionTrait >= 82 ->
+                "Sharp twists & high-concept hooks that reward active thinking"
+            socialEmpathyTrait >= 82 ->
+                "Rich emotional depth & memorable character relationships"
+            else -> highlights.firstOrNull() ?: "Engaging premise in ${style.label}"
+        }
+        val red = when {
+            pacingCategory() == PacingFilter.SLOW_BURN ->
+                "Deliberate early setup—takes patience before major turns hit"
+            pages >= 520 ->
+                "Longer commitment at $pages pages (~${(pages / 45).coerceAtLeast(1)} hrs reading)"
+            style == BookThemeStyle.LEADERSHIP_MIND ->
+                "Framework-driven non-fiction rather than narrative storytelling"
+            highlights.size > 1 -> highlights[1]
+            else -> "Best suited when you're in a ${style.label.lowercase()} mood"
+        }
+        return green to red
+    }
+
+    fun effectiveOpeningHook(): String {
+        if (openingHook.isNotBlank()) return openingHook
+        val cleanPremise = synopsis
+            .substringAfter("Premise (Spoiler-Free):", synopsis)
+            .substringBefore("Pacing & Vibe:")
+            .trim()
+        return "\"${cleanPremise.take(230).trimEnd('.')}.\" — Opening atmosphere & premise preview"
     }
 
     fun effectiveReviewHighlights(): List<String> {
@@ -133,29 +210,82 @@ data class ReadingPersonalityProfile(
     val readerInsight: String
 )
 
+private val SPOILER_SENTENCE_PATTERNS = listOf(
+    "in the end",
+    "at the end of the novel",
+    "at the end of the book",
+    "by the end of the story",
+    "the ending reveals",
+    "the twist reveals",
+    "plot twist:",
+    "spoiler",
+    "turns out to be the killer",
+    "is revealed to be the murderer",
+    "dies in the final"
+)
+
+private fun sanitizeSpoilerFreeSynopsis(raw: String, maxChars: Int = 920): String {
+    if (raw.isBlank()) return ""
+    var text = raw
+        .replace(Regex("<[^>]*>"), " ")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
+    text = text.replace(
+        Regex(
+            "^(NEW YORK TIMES BESTSELLER|NATIONAL BESTSELLER|#1 NEW YORK TIMES BESTSELLER|NOW A MAJOR MOTION PICTURE|BOOKER PRIZE WINNER|INTERNATIONAL BESTSELLER)[!•:\\-\\s]*",
+            RegexOption.IGNORE_CASE
+        ),
+        ""
+    ).trim()
+
+    val rawSentences = text.split(Regex("(?<=[.!?])\\s+"))
+    val safeSentences = mutableListOf<String>()
+    var currentLen = 0
+    for (s in rawSentences) {
+        val cleanS = s.trim()
+        if (cleanS.length < 12) continue
+        val lower = cleanS.lowercase()
+        if (SPOILER_SENTENCE_PATTERNS.any { lower.contains(it) }) continue
+        if (currentLen + cleanS.length > maxChars && safeSentences.isNotEmpty()) break
+        safeSentences.add(cleanS)
+        currentLen += cleanS.length + 1
+    }
+
+    val joined = if (safeSentences.isNotEmpty()) safeSentences.joinToString(" ") else text.take(maxChars)
+    return joined.trim().let { if (it.endsWith(".") || it.endsWith("!") || it.endsWith("?")) it else "$it." }
+}
+
 private fun enrichSynopsis(base: String, pacing: String, style: BookThemeStyle, pages: Int): String {
-    val clean = base.trim().let { if (it.endsWith(".")) it else "$it." }
-    val pacingNote = when {
+    if (base.contains("Premise (Spoiler-Free):")) return base
+    val cleanPremise = sanitizeSpoilerFreeSynopsis(base, maxChars = 920)
+    val paceSummary = when {
         pacing.lowercase().contains("slow") ->
-            "Rather than rushing, it unfolds at a deliberate, atmospheric pace with room for mood and detail."
+            "Deliberate, atmospheric slow-burn pacing ($pages pages) that prioritizes mood, interiority, and gradual tension over quick plot jumps."
         pacing.lowercase().contains("breakneck") || pacing.lowercase().contains("binge") ->
-            "Written with brisk momentum and frequent turning points, it is built for readers who like hooks to land quickly."
+            "Fast, hook-driven momentum ($pages pages) with tight chapter turns and escalating stakes from early on."
         else ->
-            "At $pages pages, it balances steady forward movement with ${style.label.lowercase()} payoff."
+            "Balanced, steady pacing ($pages pages) pairing clear forward momentum with ${style.label.lowercase()} depth."
     }
-    val fitNote = when (style) {
+    val readerFit = when (style) {
         BookThemeStyle.THRILLERS_TWISTS ->
-            "Best if you enjoy shifting perspectives, tension, and late-stage re-evaluations; skip if you prefer calm, low-stakes slices of life."
+            "Pick it up for shifting perspectives, psychological suspense, and sharp reveals; skip if you want calm, low-stakes realism."
         BookThemeStyle.LEADERSHIP_MIND ->
-            "Best if you want concrete mental models and practical takeaways you can apply directly; skip if you prefer pure narrative escape."
+            "Pick it up for actionable mental models, behavioral insights, and real-world frameworks; skip if you want pure fiction escape."
         BookThemeStyle.SCIFI_BIG_IDEAS ->
-            "Best if high-concept premises and what-if mechanics spark your curiosity; skip if heavy speculative rules feel distracting."
+            "Pick it up for high-concept what-if mechanics and speculative stakes; skip if dense conceptual rules feel distracting."
         BookThemeStyle.FICTION_MAGIC ->
-            "Best if you want imaginative world rules and sense of wonder; skip if grounded realism is more your speed."
+            "Pick it up for imaginative world rules and immersive wonder; skip if grounded contemporary realism is your mood."
         BookThemeStyle.EMOTIONAL_HISTORICAL ->
-            "Best if character relationships, moral choices, and setting carry the weight for you; skip if you want plot-first action above all."
+            "Pick it up for deeply drawn relationships, moral tension, and evocative setting; skip if you want nonstop action."
     }
-    return "$clean $pacingNote $fitNote"
+    return "Premise (Spoiler-Free): $cleanPremise\n\nPacing & Vibe: $paceSummary\n\nBest Fit: $readerFit"
 }
 
 private fun bVol(
@@ -559,6 +689,13 @@ object Top100Catalog {
             80, 72, 93, 92, 90,
             listOf("Glamorous Hollywood backdrop and addictive chapter-to-chapter pull.", "High emotional drama and secrets revealed decade by decade."),
             "4.4 ★ • Addictive life story & big reveal"),
+        bVol("eh_21", "The Vegetarian", "Han Kang", BookThemeStyle.EMOTIONAL_HISTORICAL, "Haunting & Taut", 208, "9781101906118",
+            Color(0xFF1F362B), Color(0xFFA7F3D0),
+            "In modern-day Seoul, Yeong-hye—an ordinary, dutiful wife—has a series of disturbing, blood-soaked dreams and abruptly decides to stop eating meat altogether. Told across three linked perspectives by her husband, her brother-in-law, and her sister, her quiet act of bodily refusal unravels family bonds and exposes the suffocating pressures of conformity and desire.",
+            "International Booker Prize-winning psychological and literary novella with unforgettable imagery.",
+            91, 84, 85, 86, 74,
+            listOf("International Booker Prize winner praised for spare, hypnotic prose and psychological tension.", "Short and intense at ~208 pages, told from three distinct family viewpoints."),
+            "4.1 ★ • International Booker Prize Winner"),
         bVol("eh_12", "Pachinko", "Min Jin Lee", BookThemeStyle.EMOTIONAL_HISTORICAL, "Multi-Generational", 490, "9781455563920",
             Color(0xFF1E3A8A), Color(0xFF93C5FD),
             "Across four generations in 20th-century Korea and Japan, one family endures exile, sacrifice, and quiet triumph.",
@@ -908,8 +1045,7 @@ object Top100Catalog {
 }
 
 object ReadingDnaEngine {
-    // Computes DNA across ALL rated books in the user's profile (no 50-book cap)
-    // grounded in baselineDna so changing baselineDna immediately shifts DNA & recommendations.
+    // Computes DNA across ALL rated books in the user's profile (including DNF % drop-offs)
     fun computeDna(
         books: List<BookVolume>,
         baselineDna: ReadingDnaSnapshot = ReadingDnaSnapshot.neutralBaseline
@@ -918,13 +1054,13 @@ object ReadingDnaEngine {
             it.vibe == ShelfVibe.LOVED ||
                 it.vibe == ShelfVibe.GOOD ||
                 it.vibe == ShelfVibe.WANT_TO_READ ||
-                it.vibe == ShelfVibe.TOO_SLOW
+                it.vibe == ShelfVibe.TOO_SLOW ||
+                it.vibe == ShelfVibe.DNF
         }
         if (rated.isEmpty()) {
             return baselineDna.copy(sampleSize = 0)
         }
 
-        // Start anchored to baselineDna so adjustments to baselineDna visibly shift the profile
         var openSum = baselineDna.openness * 2.0
         var cogSum = baselineDna.needForCognition * 2.0
         var transSum = baselineDna.narrativeTransportation * 2.0
@@ -958,8 +1094,19 @@ object ReadingDnaEngine {
                     cogSum += (100 - b.cognitionTrait) * 0.35 * w
                     transSum += 65.0 * w
                     socSum += 65.0 * w
-                    // Marking slow books as TOO_SLOW increases preference for brisk momentum
                     momSum += (100 - b.momentumTrait + 45).coerceIn(65, 98) * w
+                    totalWeight += w
+                }
+                ShelfVibe.DNF -> {
+                    // Early DNF (<35%) signals strong dislike of slow hooks; late DNF (40-60%) signals mid-book pacing drag
+                    val pct = (b.dnfPercent ?: 35).coerceIn(5, 95)
+                    val w = if (pct <= 35) 1.25 else 0.95
+                    openSum += (100 - b.opennessTrait) * 0.30 * w
+                    cogSum += (100 - b.cognitionTrait) * 0.30 * w
+                    transSum += 62.0 * w
+                    socSum += 64.0 * w
+                    val targetMomentum = if (pct <= 35) 92.0 else 85.0
+                    momSum += targetMomentum * w
                     totalWeight += w
                 }
                 else -> {}
@@ -1014,29 +1161,37 @@ object ReadingDnaEngine {
     data class RankedBook(
         val book: BookVolume,
         val matchPercent: Int,
-        val reason: String
+        val reason: String,
+        val isNextInSeries: Boolean = false
     )
 
     fun rankRecommendations(
         allBooks: List<BookVolume>,
         preferredStyles: Set<BookThemeStyle>,
         pacingFilter: PacingFilter = PacingFilter.ALL,
+        moodFilter: MoodContextFilter = MoodContextFilter.ALL,
         baselineDna: ReadingDnaSnapshot = ReadingDnaSnapshot.neutralBaseline,
         discoverySeed: Int = 0
     ): List<RankedBook> {
         val dna = computeDna(allBooks, baselineDna)
         val styleScores = mutableMapOf<BookThemeStyle, Int>()
         val recentLovedTitles = mutableListOf<String>()
-        val dislikedSlow = allBooks.any { it.vibe == ShelfVibe.TOO_SLOW && it.momentumTrait < 65 }
+        val lovedSeriesRoots = mutableSetOf<String>()
+        val dislikedSeriesRoots = mutableSetOf<String>()
+        val dislikedSlow = allBooks.any {
+            (it.vibe == ShelfVibe.TOO_SLOW || it.vibe == ShelfVibe.DNF) && it.momentumTrait < 68
+        }
 
         for (b in allBooks) {
             styleScores[b.style] = (styleScores[b.style] ?: 0) + b.vibe.weight
             if (b.vibe == ShelfVibe.LOVED || b.vibe == ShelfVibe.GOOD) {
                 recentLovedTitles.add(b.title)
+                if (b.isPartOfNamedSeries()) lovedSeriesRoots.add(b.seriesRootKey())
+            } else if (b.vibe == ShelfVibe.TOO_SLOW || b.vibe == ShelfVibe.DNF) {
+                if (b.isPartOfNamedSeries()) dislikedSeriesRoots.add(b.seriesRootKey())
             }
         }
 
-        // Prevent a single series (like Harry Potter) from monopolizing the top cards
         val seriesCounts = mutableMapOf<String, Int>()
 
         val filtered = allBooks.filter { book ->
@@ -1048,20 +1203,29 @@ object ReadingDnaEngine {
                 PacingFilter.FAST -> book.pacingCategory() == PacingFilter.FAST
                 PacingFilter.BREAKNECK -> book.pacingCategory() == PacingFilter.BREAKNECK
             }
-            unratedActive && styleOk && pacingOk
+            val moodOk = book.matchesMood(moodFilter)
+            unratedActive && styleOk && pacingOk && moodOk
         }
 
         return filtered.map { book ->
-            val seriesKey = book.title.substringBefore(":").substringBefore("(").trim().lowercase()
+            val seriesKey = book.seriesRootKey()
             val seenSeries = seriesCounts[seriesKey] ?: 0
             seriesCounts[seriesKey] = seenSeries + 1
 
+            val isNextInSeries = book.isPartOfNamedSeries() && seriesKey in lovedSeriesRoots
+            val isSuppressedSeries = book.isPartOfNamedSeries() && seriesKey in dislikedSeriesRoots
+
             val rawStyleScore = (styleScores[book.style] ?: 0).coerceIn(-12, 20)
             val styleBoost = if (preferredStyles.isEmpty() || book.style in preferredStyles) 5 else 0
-            val slowPenalty = if (dislikedSlow && book.momentumTrait < 65) -18 else 0
-            val seriesDiversityPenalty = if (seenSeries > 0) -7 * seenSeries else 0
+            val slowPenalty = if (dislikedSlow && book.momentumTrait < 68) -18 else 0
+            val seriesContinuityAdjustment = when {
+                isSuppressedSeries -> -22
+                isNextInSeries && seenSeries == 0 -> 11
+                seenSeries > 0 -> -7 * seenSeries
+                else -> 0
+            }
+            val freshDiscoveryBoost = if (discoverySeed > 0 && book.isUserAdded) 6 else 0
 
-            // Baseline pull ensures shifting baselineDna directly shifts recommendation scores
             val baselineDeltaPull = (
                 (baselineDna.openness - 50) * 0.08 +
                     (baselineDna.needForCognition - 50) * 0.08 +
@@ -1080,159 +1244,542 @@ object ReadingDnaEngine {
                     ) / 5
                 )
 
-            val jitter = if (discoverySeed != 0) ((book.id.hashCode() + discoverySeed) % 5) - 2 else 0
+            val jitter = if (discoverySeed != 0) ((book.id.hashCode() + discoverySeed * 31) % 7) - 3 else 0
 
-            val percent = ((dnaAlignment * 0.62) + 26 + rawStyleScore * 1.4 + styleBoost + slowPenalty + seriesDiversityPenalty + baselineDeltaPull * 0.25 + jitter)
+            val percent = (
+                (dnaAlignment * 0.60) + 26 + rawStyleScore * 1.4 + styleBoost +
+                    slowPenalty + seriesContinuityAdjustment + freshDiscoveryBoost +
+                    baselineDeltaPull * 0.25 + jitter
+                )
                 .toInt()
                 .coerceIn(58, 99)
 
             val highlights = recentLovedTitles.takeLast(2).joinToString(" & ")
             val reason = when {
+                isNextInSeries ->
+                    "$percent% Match — Next in Series! Continues a universe you already loved."
                 slowPenalty < 0 ->
-                    "$percent% Match — Slower pace (${book.pacing}) than your recent 'Too Slow' feedback; shown only because it matches ${book.style.label}."
+                    "$percent% Match — Slower pace (${book.pacing}) than your recent 'Too Slow/DNF' feedback; shown because it matches ${book.style.label}."
                 highlights.isNotEmpty() ->
-                    "$percent% Match — Tuned to your DNA (baseline momentum ${baselineDna.pacingMomentum}%) and picks like $highlights."
+                    "$percent% Match — Tuned to your DNA (momentum ${dna.pacingMomentum}%) and picks like $highlights."
                 else ->
                     "$percent% Match — ${book.whyMatch}"
             }
 
-            RankedBook(book = book, matchPercent = percent, reason = reason)
+            RankedBook(book = book, matchPercent = percent, reason = reason, isNextInSeries = isNextInSeries)
         }.sortedByDescending { it.matchPercent }
     }
 }
 
 object PublicBookSearchService {
+
+    private val DISCOVERY_QUERIES_BY_STYLE: Map<BookThemeStyle, List<String>> = mapOf(
+        BookThemeStyle.FICTION_MAGIC to listOf(
+            "award winning fantasy novel",
+            "magical realism bestseller",
+            "modern portal fantasy magic",
+            "epic heist fantasy series"
+        ),
+        BookThemeStyle.THRILLERS_TWISTS to listOf(
+            "psychological thriller twist bestseller",
+            "locked room mystery suspense",
+            "domestic noir thriller fast paced",
+            "unreliable narrator thriller"
+        ),
+        BookThemeStyle.EMOTIONAL_HISTORICAL to listOf(
+            "booker prize translated literary fiction",
+            "historical fiction sweeping family saga",
+            "korean japanese translated fiction bestseller",
+            "heartfelt character drama novel"
+        ),
+        BookThemeStyle.LEADERSHIP_MIND to listOf(
+            "leadership strategy psychology bestseller",
+            "behavioral economics decision making",
+            "management habits cognitive science",
+            "executive leadership mental models"
+        ),
+        BookThemeStyle.SCIFI_BIG_IDEAS to listOf(
+            "high concept science fiction thriller",
+            "parallel universe time loop sci fi",
+            "hugo award science fiction bestseller",
+            "space survival hard sci fi"
+        )
+    )
+
+    fun nextDiscoveryQuery(
+        style: BookThemeStyle,
+        pacing: PacingFilter,
+        cycle: Int
+    ): Pair<String, Int> {
+        val pool = DISCOVERY_QUERIES_BY_STYLE[style] ?: listOf("bestselling fiction")
+        val baseQuery = pool[cycle % pool.size]
+        val suffix = when (pacing) {
+            PacingFilter.BREAKNECK -> " fast paced"
+            PacingFilter.SLOW_BURN -> " atmospheric literary"
+            PacingFilter.FAST -> " gripping"
+            PacingFilter.ALL -> ""
+        }
+        val startOffset = ((cycle / pool.size) * 12) % 60
+        return ("$baseQuery$suffix".trim()) to startOffset
+    }
+
+    private fun httpGetJson(urlStr: String, timeoutMs: Int = 8500): String? {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "PageSwipeAndroid/1.4 (BookDiscovery)")
+                setRequestProperty("Accept", "application/json")
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+            }
+            val code = conn.responseCode
+            val body = if (code == 200) conn.inputStream.bufferedReader().readText() else null
+            conn.disconnect()
+            body
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractOpenLibraryDescription(obj: JSONObject): String {
+        val descField = obj.opt("description") ?: return ""
+        return when (descField) {
+            is String -> descField
+            is JSONObject -> descField.optString("value", "")
+            else -> ""
+        }
+    }
+
+    private fun fetchOpenLibraryWorkSynopsis(workKey: String, firstSentence: String): String {
+        val normalizedKey = if (workKey.startsWith("/works/")) workKey else "/works/$workKey"
+        val body = httpGetJson("https://openlibrary.org${normalizedKey}.json", timeoutMs = 6500)
+        if (!body.isNullOrBlank()) {
+            try {
+                val json = JSONObject(body)
+                val desc = extractOpenLibraryDescription(json).trim()
+                if (desc.length >= 60) {
+                    return desc
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return firstSentence.trim()
+    }
+
+    private fun inferStyleFromSubjects(subjectsText: String, defaultStyle: BookThemeStyle): BookThemeStyle {
+        val cats = subjectsText.lowercase()
+        return when {
+            cats.contains("fantasy") || cats.contains("magic") || cats.contains("wizard") -> BookThemeStyle.FICTION_MAGIC
+            cats.contains("thriller") || cats.contains("mystery") || cats.contains("suspense") || cats.contains("crime") || cats.contains("murder") -> BookThemeStyle.THRILLERS_TWISTS
+            cats.contains("business") || cats.contains("leadership") || cats.contains("psychology") || cats.contains("self-help") || cats.contains("management") -> BookThemeStyle.LEADERSHIP_MIND
+            cats.contains("science fiction") || cats.contains("sci-fi") || cats.contains("dystopia") || cats.contains("space") -> BookThemeStyle.SCIFI_BIG_IDEAS
+            cats.contains("historical") || cats.contains("romance") || cats.contains("literary") || cats.contains("korean fiction") || cats.contains("translated") || cats.contains("fiction") -> BookThemeStyle.EMOTIONAL_HISTORICAL
+            else -> defaultStyle
+        }
+    }
+
+    private fun searchGoogleBooks(
+        query: String,
+        defaultStyle: BookThemeStyle,
+        startIndex: Int,
+        maxResults: Int
+    ): List<BookVolume> {
+        val results = mutableListOf<BookVolume>()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val safeStart = startIndex.coerceAtLeast(0)
+        val body = httpGetJson("https://www.googleapis.com/books/v1/volumes?q=$encoded&startIndex=$safeStart&maxResults=$maxResults&printType=books")
+            ?: return emptyList()
+
+        try {
+            val items = JSONObject(body).optJSONArray("items") ?: return emptyList()
+            for (i in 0 until items.length()) {
+                val vol = items.getJSONObject(i)
+                val volId = vol.optString("id", "idx_$i")
+                val id = "gb_${volId}_$safeStart"
+                val info = vol.optJSONObject("volumeInfo") ?: continue
+                val title = info.optString("title", "").trim()
+                if (title.isBlank()) continue
+
+                val authorsArr = info.optJSONArray("authors")
+                val author = if (authorsArr != null && authorsArr.length() > 0) {
+                    authorsArr.getString(0)
+                } else {
+                    "Various Authors"
+                }
+                val pages = info.optInt("pageCount", 310).let { if (it <= 0) 310 else it }
+                val rawDesc = info.optString("description", "").trim()
+                val textSnippet = vol.optJSONObject("searchInfo")?.optString("textSnippet", "")?.trim() ?: ""
+                val bestOnlineText = if (rawDesc.length >= 60) rawDesc else if (textSnippet.length > rawDesc.length) textSnippet else rawDesc
+
+                val avgRating = info.optDouble("averageRating", 0.0)
+                val ratingsCount = info.optInt("ratingsCount", 0)
+
+                val imageLinks = info.optJSONObject("imageLinks")
+                val thumb = imageLinks?.optString("thumbnail")
+                    ?.ifBlank { imageLinks.optString("smallThumbnail") }
+                    ?.replace("http://", "https://")
+                    ?.replace("&edge=curl", "")
+
+                var isbn13 = ""
+                val ids = info.optJSONArray("industryIdentifiers")
+                if (ids != null) {
+                    for (j in 0 until ids.length()) {
+                        val ident = ids.getJSONObject(j)
+                        val t = ident.optString("type")
+                        if (t == "ISBN_13" || t == "ISBN_10") {
+                            isbn13 = ident.optString("identifier")
+                            if (t == "ISBN_13") break
+                        }
+                    }
+                }
+
+                val cats = info.optJSONArray("categories")?.optString(0) ?: ""
+                val inferredStyle = inferStyleFromSubjects("$cats $title", defaultStyle)
+                val pacingLabel = when {
+                    inferredStyle == BookThemeStyle.THRILLERS_TWISTS -> "Fast & Twisty"
+                    pages > 500 -> "Sweeping"
+                    pages < 240 -> "Concise & Sharp"
+                    else -> "Engaging"
+                }
+
+                val baseSynopsis = if (bestOnlineText.isNotBlank()) {
+                    bestOnlineText
+                } else {
+                    "$title by $author is a $pages-page ${inferredStyle.label.lowercase()} title."
+                }
+                val fullSynopsis = enrichSynopsis(baseSynopsis, pacingLabel, inferredStyle, pages)
+                val hookText = if (textSnippet.isNotBlank()) {
+                    "\"${sanitizeSpoilerFreeSynopsis(textSnippet, 220)}\""
+                } else {
+                    ""
+                }
+
+                val ratingNote = if (avgRating > 0.0) {
+                    val countStr = if (ratingsCount > 0) " ($ratingsCount ratings)" else ""
+                    "Google Books: ${"%.1f".format(avgRating)} ★$countStr • ${inferredStyle.label}"
+                } else {
+                    "Google Books • ${inferredStyle.label}"
+                }
+
+                val reviews = listOf(
+                    if (avgRating > 0.0) "Rated ${"%.1f".format(avgRating)}/5 across Google Books readers."
+                    else "Sourced from live multi-catalog search.",
+                    "Tagged under ${inferredStyle.label} with $pacingLabel pacing ($pages pages)."
+                )
+
+                results.add(
+                    BookVolume(
+                        id = id,
+                        title = title,
+                        author = author,
+                        style = inferredStyle,
+                        pacing = pacingLabel,
+                        pages = pages,
+                        isbn = isbn13,
+                        customCoverUrl = thumb,
+                        synopsis = fullSynopsis,
+                        openingHook = hookText,
+                        whyMatch = "Discovered via live online book search.",
+                        reviewHighlights = reviews,
+                        ratingSummary = ratingNote,
+                        isUserAdded = true
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return results
+    }
+
+    private fun searchOpenLibrary(
+        query: String,
+        defaultStyle: BookThemeStyle,
+        page: Int,
+        limit: Int
+    ): List<BookVolume> {
+        val results = mutableListOf<BookVolume>()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val safePage = page.coerceAtLeast(1)
+        val fields = "key,title,author_name,first_publish_year,number_of_pages_median,cover_i,isbn,subject,first_sentence,ratings_average,ratings_count"
+        val body = httpGetJson("https://openlibrary.org/search.json?q=$encoded&page=$safePage&limit=$limit&fields=$fields")
+            ?: return emptyList()
+
+        try {
+            val docs = JSONObject(body).optJSONArray("docs") ?: return emptyList()
+            for (i in 0 until docs.length()) {
+                val doc = docs.getJSONObject(i)
+                val workKey = doc.optString("key", "").trim()
+                val title = doc.optString("title", "").trim()
+                if (title.isBlank()) continue
+
+                val authorArr = doc.optJSONArray("author_name")
+                val author = if (authorArr != null && authorArr.length() > 0) {
+                    authorArr.getString(0)
+                } else {
+                    "Various Authors"
+                }
+
+                val pages = doc.optInt("number_of_pages_median", 290).let { if (it <= 0) 290 else it }
+                val coverId = doc.optInt("cover_i", 0)
+                val coverUrl = if (coverId > 0) "https://covers.openlibrary.org/b/id/${coverId}-L.jpg" else null
+
+                var isbn = ""
+                val isbnArr = doc.optJSONArray("isbn")
+                if (isbnArr != null && isbnArr.length() > 0) {
+                    for (j in 0 until minOf(isbnArr.length(), 6)) {
+                        val cand = isbnArr.optString(j, "")
+                        if (cand.length == 13) {
+                            isbn = cand
+                            break
+                        } else if (isbn.isBlank() && cand.length == 10) {
+                            isbn = cand
+                        }
+                    }
+                }
+
+                val subjList = mutableListOf<String>()
+                val subjArr = doc.optJSONArray("subject")
+                if (subjArr != null) {
+                    for (j in 0 until minOf(subjArr.length(), 8)) {
+                        subjList.add(subjArr.optString(j, ""))
+                    }
+                }
+                val inferredStyle = inferStyleFromSubjects("${subjList.joinToString(" ")} $title", defaultStyle)
+                val pacingLabel = when {
+                    inferredStyle == BookThemeStyle.THRILLERS_TWISTS -> "Fast & Twisty"
+                    pages > 500 -> "Sweeping"
+                    pages < 240 -> "Concise & Sharp"
+                    else -> "Engaging"
+                }
+
+                val firstSentenceArr = doc.optJSONArray("first_sentence")
+                val firstSentence = if (firstSentenceArr != null && firstSentenceArr.length() > 0) {
+                    firstSentenceArr.optString(0, "")
+                } else {
+                    doc.optString("first_sentence", "")
+                }
+
+                val onlineSynopsisRaw = if (workKey.isNotBlank() && i < 6) {
+                    fetchOpenLibraryWorkSynopsis(workKey, firstSentence)
+                } else {
+                    firstSentence
+                }
+
+                val baseSynopsis = if (onlineSynopsisRaw.isNotBlank()) {
+                    onlineSynopsisRaw
+                } else {
+                    "$title by $author is a $pages-page ${inferredStyle.label.lowercase()} book indexed on Open Library."
+                }
+                val fullSynopsis = enrichSynopsis(baseSynopsis, pacingLabel, inferredStyle, pages)
+                val hookText = if (firstSentence.isNotBlank()) {
+                    "\"${sanitizeSpoilerFreeSynopsis(firstSentence, 220)}\" — Opening line"
+                } else {
+                    ""
+                }
+
+                val avgRating = doc.optDouble("ratings_average", 0.0)
+                val ratingsCount = doc.optInt("ratings_count", 0)
+                val ratingNote = if (avgRating > 0.0) {
+                    val countStr = if (ratingsCount > 0) " ($ratingsCount ratings)" else ""
+                    "Open Library: ${"%.1f".format(avgRating)} ★$countStr • ${inferredStyle.label}"
+                } else {
+                    "Open Library • ${inferredStyle.label}"
+                }
+
+                val idSuffix = workKey.replace("/works/", "").ifBlank { "doc_$i" }
+                results.add(
+                    BookVolume(
+                        id = "ol_${idSuffix}_$safePage",
+                        title = title,
+                        author = author,
+                        style = inferredStyle,
+                        pacing = pacingLabel,
+                        pages = pages,
+                        isbn = isbn,
+                        customCoverUrl = coverUrl,
+                        synopsis = fullSynopsis,
+                        openingHook = hookText,
+                        whyMatch = "Discovered via Open Library & Google Books multi-source search.",
+                        reviewHighlights = listOf(
+                            if (avgRating > 0.0) "Rated ${"%.1f".format(avgRating)}/5 on Open Library."
+                            else "Sourced from Open Library global catalog.",
+                            "Categorized under ${inferredStyle.label} ($pages pages)."
+                        ),
+                        ratingSummary = ratingNote,
+                        isUserAdded = true
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return results
+    }
+
     suspend fun searchBooks(
         query: String,
         defaultStyle: BookThemeStyle,
         startIndex: Int = 0,
         maxResults: Int = 15
     ): List<BookVolume> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        val results = mutableListOf<BookVolume>()
-        try {
-            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-            val safeStart = startIndex.coerceAtLeast(0)
-            val url = URL("https://www.googleapis.com/books/v1/volumes?q=$encoded&startIndex=$safeStart&maxResults=$maxResults")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 9000
-                readTimeout = 9000
-            }
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().readText()
-                val items = JSONObject(body).optJSONArray("items")
-                if (items != null) {
-                    for (i in 0 until items.length()) {
-                        val vol = items.getJSONObject(i)
-                        val volId = vol.optString("id", "idx_$i")
-                        val id = "gb_${volId}_$safeStart"
-                        val info = vol.optJSONObject("volumeInfo") ?: continue
-                        val title = info.optString("title", "").trim()
-                        if (title.isBlank()) continue
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return@withContext emptyList()
+        val olPage = (startIndex / maxResults.coerceAtLeast(1)) + 1
 
-                        val authorsArr = info.optJSONArray("authors")
-                        val author = if (authorsArr != null && authorsArr.length() > 0) {
-                            authorsArr.getString(0)
-                        } else {
-                            "Various Authors"
-                        }
-                        val pages = info.optInt("pageCount", 310).let { if (it <= 0) 310 else it }
-                        val rawDesc = info.optString("description", "")
-                            .replace(Regex("<[^>]*>"), " ")
-                            .replace(Regex("""\s+"""), " ")
-                            .trim()
-                        val avgRating = info.optDouble("averageRating", 0.0)
-                        val ratingsCount = info.optInt("ratingsCount", 0)
-
-                        val imageLinks = info.optJSONObject("imageLinks")
-                        val thumb = imageLinks?.optString("thumbnail")
-                            ?.ifBlank { imageLinks.optString("smallThumbnail") }
-                            ?.replace("http://", "https://")
-                            ?.replace("&edge=curl", "")
-
-                        var isbn13 = ""
-                        val ids = info.optJSONArray("industryIdentifiers")
-                        if (ids != null) {
-                            for (j in 0 until ids.length()) {
-                                val ident = ids.getJSONObject(j)
-                                val t = ident.optString("type")
-                                if (t == "ISBN_13" || t == "ISBN_10") {
-                                    isbn13 = ident.optString("identifier")
-                                    if (t == "ISBN_13") break
-                                }
-                            }
-                        }
-
-                        val cats = info.optJSONArray("categories")?.optString(0)?.lowercase() ?: ""
-                        val inferredStyle = when {
-                            cats.contains("fantasy") || cats.contains("magic") -> BookThemeStyle.FICTION_MAGIC
-                            cats.contains("thriller") || cats.contains("mystery") || cats.contains("suspense") || cats.contains("crime") -> BookThemeStyle.THRILLERS_TWISTS
-                            cats.contains("business") || cats.contains("leadership") || cats.contains("psychology") || cats.contains("self-help") -> BookThemeStyle.LEADERSHIP_MIND
-                            cats.contains("science fiction") || cats.contains("sci-fi") -> BookThemeStyle.SCIFI_BIG_IDEAS
-                            cats.contains("historical") || cats.contains("romance") || cats.contains("literary") || cats.contains("fiction") -> BookThemeStyle.EMOTIONAL_HISTORICAL
-                            else -> defaultStyle
-                        }
-
-                        val pacingLabel = when {
-                            inferredStyle == BookThemeStyle.THRILLERS_TWISTS -> "Fast & Twisty"
-                            pages > 500 -> "Sweeping"
-                            else -> "Engaging"
-                        }
-
-                        val fullSynopsis = if (rawDesc.isNotBlank()) {
-                            enrichSynopsis(rawDesc, pacingLabel, inferredStyle, pages)
-                        } else {
-                            enrichSynopsis(
-                                "$title by $author is a $pages-page work categorized under ${inferredStyle.label}.",
-                                pacingLabel,
-                                inferredStyle,
-                                pages
-                            )
-                        }
-
-                        val ratingNote = if (avgRating > 0.0) {
-                            val countStr = if (ratingsCount > 0) " ($ratingsCount ratings)" else ""
-                            "Google Books: ${"%.1f".format(avgRating)} ★$countStr • ${inferredStyle.label}"
-                        } else {
-                            "Discovered via Google Books • ${inferredStyle.label}"
-                        }
-
-                        val reviews = listOf(
-                            if (avgRating > 0.0) "Rated ${"%.1f".format(avgRating)}/5 across Google Books readers."
-                            else "Added from expanded catalog search for broader discovery.",
-                            "Tagged under ${inferredStyle.label} with $pacingLabel pacing ($pages pages)."
-                        )
-
-                        results.add(
-                            BookVolume(
-                                id = id,
-                                title = title,
-                                author = author,
-                                style = inferredStyle,
-                                pacing = pacingLabel,
-                                pages = pages,
-                                isbn = isbn13,
-                                customCoverUrl = thumb,
-                                synopsis = fullSynopsis,
-                                whyMatch = "Expanded from live book discovery beyond the initial 100-book pattern deck.",
-                                reviewHighlights = reviews,
-                                ratingSummary = ratingNote,
-                                isUserAdded = true
-                            )
-                        )
-                    }
+        coroutineScope {
+            val gbPrimaryDeferred = async { searchGoogleBooks(cleanQuery, defaultStyle, startIndex, maxResults) }
+            val olPrimaryDeferred = async { searchOpenLibrary(cleanQuery, defaultStyle, olPage, maxResults) }
+            val gbTitleDeferred = async {
+                if (cleanQuery.startsWith("intitle:") || cleanQuery.startsWith("inauthor:")) {
+                    emptyList()
+                } else {
+                    searchGoogleBooks("intitle:\"$cleanQuery\"", defaultStyle, 0, 8)
                 }
             }
-            conn.disconnect()
-        } catch (_: Exception) {
+
+            val combined = gbTitleDeferred.await() + gbPrimaryDeferred.await() + olPrimaryDeferred.await()
+            val deduped = mutableMapOf<String, BookVolume>()
+            for (item in combined) {
+                val key = "${item.title.lowercase().trim()}|${item.author.lowercase().trim()}"
+                val existing = deduped[key]
+                if (existing == null) {
+                    deduped[key] = item
+                } else {
+                    val betterSynopsis = if (item.synopsis.length > existing.synopsis.length) item.synopsis else existing.synopsis
+                    val betterCover = existing.customCoverUrl?.takeIf { it.isNotBlank() } ?: item.customCoverUrl
+                    val betterIsbn = existing.isbn.ifBlank { item.isbn }
+                    val betterHook = existing.openingHook.ifBlank { item.openingHook }
+                    deduped[key] = existing.copy(
+                        synopsis = betterSynopsis,
+                        openingHook = betterHook,
+                        customCoverUrl = betterCover,
+                        isbn = betterIsbn
+                    )
+                }
+            }
+            deduped.values.toList()
         }
-        results
+    }
+}
+
+object ExternalLibraryImporter {
+    // Supports Goodreads CSV export, Google Play Books CSV/HTML Takeout, or line-separated "Title - Author" lists
+    fun parseImportedBooks(rawText: String, defaultStyle: BookThemeStyle = BookThemeStyle.EMOTIONAL_HISTORICAL): List<BookVolume> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val lines = trimmed.lines().filter { it.isNotBlank() }
+        if (lines.isEmpty()) return emptyList()
+
+        val firstLineLower = lines.first().lowercase()
+        val imported = mutableListOf<BookVolume>()
+
+        if (firstLineLower.contains("title") && firstLineLower.contains(",")) {
+            val headers = parseCsvLine(lines.first()).map { it.lowercase().trim() }
+            val titleIdx = headers.indexOfFirst { it == "title" || it.contains("book title") }.coerceAtLeast(0)
+            val authorIdx = headers.indexOfFirst { it == "author" || it.contains("author") }
+            val isbnIdx = headers.indexOfFirst { it.contains("isbn13") || it == "isbn" }
+            val pagesIdx = headers.indexOfFirst { it.contains("page") }
+            val ratingIdx = headers.indexOfFirst { it.contains("my rating") || it == "rating" }
+            val shelfIdx = headers.indexOfFirst { it.contains("exclusive shelf") || it.contains("bookshelves") || it.contains("shelf") }
+
+            for (r in 1 until lines.size) {
+                val cols = parseCsvLine(lines[r])
+                val title = cols.getOrNull(titleIdx)?.trim()?.removeSurrounding("\"") ?: continue
+                if (title.isBlank()) continue
+                val author = if (authorIdx >= 0) cols.getOrNull(authorIdx)?.trim()?.removeSurrounding("\"").orEmpty().ifBlank { "Imported Author" } else "Imported Author"
+                val rawIsbn = if (isbnIdx >= 0) cols.getOrNull(isbnIdx)?.replace(Regex("[^0-9Xx]"), "").orEmpty() else ""
+                val pages = if (pagesIdx >= 0) cols.getOrNull(pagesIdx)?.toIntOrNull()?.takeIf { it > 0 } ?: 310 else 310
+                val ratingNum = if (ratingIdx >= 0) cols.getOrNull(ratingIdx)?.toIntOrNull() ?: 0 else 0
+                val shelfStr = if (shelfIdx >= 0) cols.getOrNull(shelfIdx)?.lowercase().orEmpty() else ""
+
+                val vibe = when {
+                    shelfStr.contains("to-read") || shelfStr.contains("want") -> ShelfVibe.WANT_TO_READ
+                    shelfStr.contains("dnf") || shelfStr.contains("abandoned") -> ShelfVibe.DNF
+                    ratingNum >= 4 -> ShelfVibe.LOVED
+                    ratingNum == 3 -> ShelfVibe.GOOD
+                    ratingNum in 1..2 -> ShelfVibe.TOO_SLOW
+                    shelfStr.contains("read") -> ShelfVibe.GOOD
+                    else -> ShelfVibe.WANT_TO_READ
+                }
+
+                imported.add(
+                    BookVolume(
+                        id = "imp_${r}_${title.hashCode()}",
+                        title = title,
+                        author = author,
+                        style = defaultStyle,
+                        pacing = "Engaging",
+                        pages = pages,
+                        isbn = rawIsbn,
+                        synopsis = enrichSynopsis("$title by $author, imported from your personal reading library.", "Engaging", defaultStyle, pages),
+                        whyMatch = "Imported from your external reading shelf.",
+                        ratingSummary = "Imported Library • ${vibe.shortBadge}",
+                        vibe = vibe,
+                        isUserAdded = true
+                    )
+                )
+            }
+        } else {
+            // Plain text or Google Play Books HTML/text list: "Title - Author" or "Title by Author"
+            val cleanedLines = trimmed
+                .replace(Regex("<[^>]*>"), "\n")
+                .lines()
+                .map { it.trim() }
+                .filter { it.length in 3..140 }
+
+            cleanedLines.forEachIndexed { idx, entry ->
+                val parts = when {
+                    entry.contains(" by ", ignoreCase = true) -> entry.split(Regex("(?i)\\s+by\\s+"), limit = 2)
+                    entry.contains(" - ") -> entry.split(" - ", limit = 2)
+                    entry.contains(" — ") -> entry.split(" — ", limit = 2)
+                    else -> listOf(entry, "Personal Library")
+                }
+                val title = parts[0].trim()
+                val author = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Personal Library" }
+                if (title.isNotBlank()) {
+                    imported.add(
+                        BookVolume(
+                            id = "imp_txt_${idx}_${title.hashCode()}",
+                            title = title,
+                            author = author,
+                            style = defaultStyle,
+                            pacing = "Engaging",
+                            pages = 310,
+                            synopsis = enrichSynopsis("$title by $author, added via bulk library import.", "Engaging", defaultStyle, 310),
+                            whyMatch = "Imported from your personal book list.",
+                            ratingSummary = "Bulk Imported • Want to Read",
+                            vibe = ShelfVibe.WANT_TO_READ,
+                            isUserAdded = true
+                        )
+                    )
+                }
+            }
+        }
+        return imported
+    }
+
+    private fun parseCsvLine(line: String): List<String> {
+        val result = mutableListOf<String>()
+        val sb = StringBuilder()
+        var inQuotes = false
+        for (ch in line) {
+            when {
+                ch == '"' -> inQuotes = !inQuotes
+                ch == ',' && !inQuotes -> {
+                    result.add(sb.toString())
+                    sb.clear()
+                }
+                else -> sb.append(ch)
+            }
+        }
+        result.add(sb.toString())
+        return result
     }
 }
 
 object CompleteProfileVault {
-    private const val PREFS = "pageswipe_v12_complete_vault"
+    private const val PREFS = "pageswipe_v14_complete_vault"
+    private const val LEGACY_PREFS = "pageswipe_v12_complete_vault"
     private const val KEY_FULL_JSON = "complete_state_json"
 
     data class AppStateBundle(
@@ -1246,7 +1793,7 @@ object CompleteProfileVault {
 
     fun serializeToJson(state: AppStateBundle): String {
         val root = JSONObject()
-        root.put("version", 12)
+        root.put("version", 14)
         root.put("phase", state.phase.name)
         root.put("visualTheme", state.visualTheme.name)
         root.put("customBackdropUri", state.customBackdropUri ?: "")
@@ -1290,6 +1837,7 @@ object CompleteProfileVault {
                 put("isbn", b.isbn)
                 put("customCoverUrl", b.customCoverUrl ?: "")
                 put("synopsis", b.synopsis)
+                put("openingHook", b.openingHook)
                 put("whyMatch", b.whyMatch)
                 put("ratingSummary", b.ratingSummary)
                 put("reviewHighlights", JSONArray(b.reviewHighlights))
@@ -1299,6 +1847,8 @@ object CompleteProfileVault {
                 put("socialEmpathyTrait", b.socialEmpathyTrait)
                 put("momentumTrait", b.momentumTrait)
                 put("vibe", b.vibe.name)
+                if (b.dnfPercent != null) put("dnfPercent", b.dnfPercent)
+                put("isPinnedPriority", b.isPinnedPriority)
                 put("isDismissed", b.isDismissed)
                 put("completed", b.completed)
                 put("isUserAdded", b.isUserAdded)
@@ -1360,6 +1910,8 @@ object CompleteProfileVault {
                         }
                     }
 
+                    val dnfVal = if (o.has("dnfPercent")) o.optInt("dnfPercent", -1).takeIf { it in 1..99 } else null
+
                     parsedBooks.add(
                         BookVolume(
                             id = id,
@@ -1374,6 +1926,7 @@ object CompleteProfileVault {
                             bindingColor = template?.bindingColor ?: Color(0xFF17253B),
                             foilColor = template?.foilColor ?: Color(0xFFE0B85A),
                             synopsis = o.optString("synopsis", template?.synopsis ?: ""),
+                            openingHook = o.optString("openingHook", template?.openingHook ?: ""),
                             whyMatch = o.optString("whyMatch", template?.whyMatch ?: ""),
                             reviewHighlights = revList.ifEmpty { template?.reviewHighlights ?: emptyList() },
                             ratingSummary = o.optString("ratingSummary", template?.ratingSummary ?: ""),
@@ -1383,6 +1936,8 @@ object CompleteProfileVault {
                             socialEmpathyTrait = o.optInt("socialEmpathyTrait", template?.socialEmpathyTrait ?: 75),
                             momentumTrait = o.optInt("momentumTrait", template?.momentumTrait ?: 80),
                             vibe = vibe,
+                            dnfPercent = dnfVal,
+                            isPinnedPriority = o.optBoolean("isPinnedPriority", false),
                             isDismissed = o.optBoolean("isDismissed", false),
                             completed = o.optBoolean("completed", false),
                             isUserAdded = o.optBoolean("isUserAdded", false)
@@ -1414,8 +1969,9 @@ object CompleteProfileVault {
     }
 
     fun loadFromDevice(context: Context): AppStateBundle {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_FULL_JSON, null) ?: return AppStateBundle()
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
+            ?: context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
+            ?: return AppStateBundle()
         return deserializeFromJson(raw) ?: AppStateBundle()
     }
 }
