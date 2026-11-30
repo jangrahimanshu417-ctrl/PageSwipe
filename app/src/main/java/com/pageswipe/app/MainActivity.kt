@@ -47,12 +47,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,9 +65,11 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -151,8 +155,8 @@ fun paletteForTheme(theme: AppVisualTheme): ThemePalette = when (theme) {
     AppVisualTheme.CUSTOM_PHOTO -> ThemePalette(
         outerBackdrop = Color(0xFF0B0F0E),
         bookCoverFrame = Color(0xFF142620),
-        pageSurface = Color(0xFFF7F1E3).copy(alpha = 0.94f),
-        pageSecondary = Color(0xFFE6DCC4).copy(alpha = 0.95f),
+        pageSurface = Color(0xFFF7F1E3).copy(alpha = 0.95f),
+        pageSecondary = Color(0xFFE6DCC4).copy(alpha = 0.96f),
         pageEdgeStack = Color(0xFFD5C8AA),
         primaryText = Color(0xFF1E1914),
         secondaryText = Color(0xFF4A4238),
@@ -182,25 +186,31 @@ class MainActivity : ComponentActivity() {
                 config.screenWidthDp >= 600 ||
                 foldingFeature?.isSeparating == true
 
-            PageSwipeV11CompleteApp(isUnfolded = isUnfolded)
+            PageSwipeV12App(isUnfolded = isUnfolded)
         }
     }
 }
 
 @Composable
-fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
+fun PageSwipeV12App(isUnfolded: Boolean) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val initialBundle = remember { CompleteProfileVault.loadFromDevice(context) }
 
     var phase by remember { mutableStateOf(initialBundle.phase) }
     var visualTheme by remember { mutableStateOf(initialBundle.visualTheme) }
     var customBackdropUri by remember { mutableStateOf(initialBundle.customBackdropUri) }
     var selectedStyles by remember { mutableStateOf(initialBundle.selectedStyles) }
+    var pacingFilter by remember { mutableStateOf(PacingFilter.ALL) }
     var books by remember { mutableStateOf(initialBundle.books) }
-    var baselineDna by remember { mutableStateOf(initialBundle.baselineDna) }
+    var baselineDna by remember {
+        mutableStateOf(initialBundle.baselineDna ?: ReadingDnaSnapshot.neutralBaseline)
+    }
 
     var activeTab by remember { mutableIntStateOf(0) }
+    var discoveryPage by remember { mutableIntStateOf(0) }
+    var isRefreshingDeck by remember { mutableStateOf(false) }
     var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
     var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
     var statusToast by remember { mutableStateOf("") }
@@ -219,6 +229,49 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                 baselineDna = baselineDna
             )
         )
+    }
+
+    fun mergeNewBooks(incoming: List<BookVolume>): Int {
+        val existingKeys = books.map { "${it.title.lowercase().trim()}|${it.author.lowercase().trim()}" }.toMutableSet()
+        val additions = mutableListOf<BookVolume>()
+        for (item in incoming) {
+            val key = "${item.title.lowercase().trim()}|${item.author.lowercase().trim()}"
+            if (existingKeys.add(key)) {
+                additions.add(item)
+            }
+        }
+        if (additions.isNotEmpty()) {
+            books = books + additions
+        }
+        return additions.size
+    }
+
+    fun loadMoreBooksFromWeb(targetPacing: PacingFilter = pacingFilter) {
+        scope.launch {
+            isRefreshingDeck = true
+            discoveryPage += 1
+            val activeStyle = selectedStyles.firstOrNull() ?: BookThemeStyle.FICTION_MAGIC
+            val pacingTerm = when (targetPacing) {
+                PacingFilter.BREAKNECK -> "thriller fast paced twist"
+                PacingFilter.SLOW_BURN -> "literary atmospheric saga"
+                PacingFilter.FAST -> "bestseller engaging fiction"
+                PacingFilter.ALL -> "${activeStyle.label} popular books"
+            }
+            val startIdx = ((discoveryPage - 1) * 15) % 90
+            val fetched = PublicBookSearchService.searchBooks(
+                query = "$pacingTerm ${activeStyle.label}",
+                defaultStyle = activeStyle,
+                startIndex = startIdx,
+                maxResults = 15
+            )
+            val addedCount = mergeNewBooks(fetched)
+            isRefreshingDeck = false
+            statusToast = if (addedCount > 0) {
+                "Loaded $addedCount more books into your discovery pool!"
+            } else {
+                "Shuffled fresh candidates from your pool."
+            }
+        }
     }
 
     val customImagePicker = rememberLauncherForActivityResult(
@@ -252,12 +305,13 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                         baselineDna = baselineDna
                     )
                 )
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(json.toByteArray(Charsets.UTF_8))
-                }
-                statusToast = "Saved full backup locally! All books, ratings & Reading DNA included."
-            }.onFailure {
-                statusToast = "Could not save backup file."
+                val outStream = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: context.contentResolver.openOutputStream(uri)
+                require(outStream != null) { "Could not open output stream" }
+                outStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                statusToast = "Saved full backup JSON (${books.count { it.vibe != ShelfVibe.UNRATED }} rated books)."
+            }.onFailure { err ->
+                statusToast = "Backup failed: ${err.message ?: "check storage permissions"}"
             }
         }
     }
@@ -267,21 +321,19 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
     ) { uri: Uri? ->
         if (uri != null) {
             runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
                 val restored = CompleteProfileVault.deserializeFromJson(raw)
-                if (restored != null) {
-                    phase = restored.phase
-                    visualTheme = restored.visualTheme
-                    customBackdropUri = restored.customBackdropUri
-                    selectedStyles = restored.selectedStyles
-                    books = restored.books
-                    baselineDna = restored.baselineDna
-                    statusToast = "Backup restored! ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
-                } else {
-                    statusToast = "Invalid backup file format."
-                }
-            }.onFailure {
-                statusToast = "Could not read backup file."
+                require(restored != null) { "Invalid or corrupt JSON backup" }
+                phase = restored.phase
+                visualTheme = restored.visualTheme
+                customBackdropUri = restored.customBackdropUri
+                selectedStyles = restored.selectedStyles
+                books = restored.books
+                baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
+                CompleteProfileVault.saveToDevice(context, restored)
+                statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
+            }.onFailure { err ->
+                statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
             }
         }
     }
@@ -348,22 +400,20 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                                     selectedStyles + style
                                 }
                             },
-                            onRestoreBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onRestoreBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                             onStartTop100 = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                if (baselineDna == null) {
-                                    baselineDna = ReadingDnaSnapshot.neutralBaseline
-                                }
                                 phase = AppPhase.TOP_100_CALIBRATION
                             }
                         )
                     }
 
                     AppPhase.TOP_100_CALIBRATION -> {
-                        val deck = remember(books, selectedStyles) {
+                        val deck = remember(books, selectedStyles, pacingFilter, discoveryPage) {
                             val matchingUnrated = books.filter {
                                 it.vibe == ShelfVibe.UNRATED && !it.isDismissed &&
-                                    (selectedStyles.isEmpty() || it.style in selectedStyles)
+                                    (selectedStyles.isEmpty() || it.style in selectedStyles) &&
+                                    (pacingFilter == PacingFilter.ALL || it.pacingCategory() == pacingFilter)
                             }
                             matchingUnrated.ifEmpty {
                                 books.filter { it.vibe == ShelfVibe.UNRATED && !it.isDismissed }
@@ -373,9 +423,15 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
 
                         Top100CalibrationScreen(
                             palette = palette,
-                            totalTop100Count = books.size,
+                            totalPoolCount = books.size,
                             ratedCount = ratedCount,
                             deck = deck,
+                            isRefreshing = isRefreshingDeck,
+                            onPullRefresh = { loadMoreBooksFromWeb(pacingFilter) },
+                            onResetDismissed = {
+                                books = books.map { it.copy(isDismissed = false) }
+                                discoveryPage += 1
+                            },
                             onWantToRead = { book ->
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 books = books.map {
@@ -401,10 +457,18 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                     }
 
                     AppPhase.MAIN_STUDIO -> {
-                        val recommendations = remember(books, selectedStyles) {
-                            ReadingDnaEngine.rankRecommendations(books, selectedStyles)
+                        val recommendations = remember(books, selectedStyles, pacingFilter, baselineDna, discoveryPage) {
+                            ReadingDnaEngine.rankRecommendations(
+                                allBooks = books,
+                                preferredStyles = selectedStyles,
+                                pacingFilter = pacingFilter,
+                                baselineDna = baselineDna,
+                                discoverySeed = discoveryPage
+                            )
                         }
-                        val liveDna = remember(books) { ReadingDnaEngine.computeDna(books) }
+                        val liveDna = remember(books, baselineDna) {
+                            ReadingDnaEngine.computeDna(books, baselineDna)
+                        }
                         val personality = remember(liveDna) { ReadingDnaEngine.derivePersonality(liveDna) }
                         val wantList = remember(books) { books.filter { it.vibe == ShelfVibe.WANT_TO_READ } }
 
@@ -430,7 +494,7 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                                         exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
                                     },
                                     onLoadBackup = {
-                                        importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                        importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                     },
                                     onBackToTop100 = {
                                         phase = AppPhase.TOP_100_CALIBRATION
@@ -471,6 +535,8 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                                     0 -> ForYouRecommendationsTab(
                                         palette = palette,
                                         selectedStyles = selectedStyles,
+                                        pacingFilter = pacingFilter,
+                                        onSelectPacing = { pacingFilter = it },
                                         onToggleStyle = { st ->
                                             selectedStyles = if (st in selectedStyles && selectedStyles.size > 1) {
                                                 selectedStyles - st
@@ -479,6 +545,8 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                                             }
                                         },
                                         recommendations = recommendations,
+                                        isRefreshing = isRefreshingDeck,
+                                        onPullRefresh = { loadMoreBooksFromWeb(pacingFilter) },
                                         onWantToRead = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             books = books.map {
@@ -496,12 +564,16 @@ fun PageSwipeV11CompleteApp(isUnfolded: Boolean) {
                                         },
                                         onResetDismissed = {
                                             books = books.map { it.copy(isDismissed = false) }
+                                            discoveryPage += 1
                                         }
                                     )
 
                                     1 -> ReadingDnaAndPersonalityTab(
                                         palette = palette,
-                                        baselineDna = baselineDna ?: ReadingDnaSnapshot.neutralBaseline,
+                                        baselineDna = baselineDna,
+                                        onChangeBaseline = { updatedBase ->
+                                            baselineDna = updatedBase
+                                        },
                                         liveDna = liveDna,
                                         personality = personality,
                                         ratedBooks = books.filter { it.vibe != ShelfVibe.UNRATED },
@@ -657,7 +729,7 @@ fun StyleAndThemeOnboardingScreen(
         }
 
         Text(
-            "1. Pick the book styles you want to explore (like Fiction & Magic or Leadership):",
+            "1. Pick the book styles you want to explore (100-book pattern deck seeds your DNA, then expands dynamically):",
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             color = palette.primaryText
@@ -755,17 +827,21 @@ fun StyleAndThemeOnboardingScreen(
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().height(54.dp)
         ) {
-            Text("Start Top 100 Books — Build My Reading DNA", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("Start Pattern Calibration — Build My Reading DNA", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Top100CalibrationScreen(
     palette: ThemePalette,
-    totalTop100Count: Int,
+    totalPoolCount: Int,
     ratedCount: Int,
     deck: List<BookVolume>,
+    isRefreshing: Boolean,
+    onPullRefresh: () -> Unit,
+    onResetDismissed: () -> Unit,
     onWantToRead: (BookVolume) -> Unit,
     onNotInterested: (BookVolume) -> Unit,
     onAlreadyRead: (BookVolume) -> Unit,
@@ -784,59 +860,82 @@ fun Top100CalibrationScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("TOP 100 BOOKS • BUILD YOUR READING PROFILE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
-                Text("$ratedCount of $totalTop100Count rated • Swipe or tap below", fontSize = 12.sp, color = palette.primaryText)
+                Text("PATTERN GENERATOR • PULL DOWN FOR MORE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
+                Text("$ratedCount rated • $totalPoolCount books in pool", fontSize = 12.sp, color = palette.primaryText)
             }
-            Button(
-                onClick = onCompleteAndRevealDna,
-                enabled = ratedCount >= 1,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(if (ratedCount >= 1) "See Reading DNA ($ratedCount)" else "Rate 1+ First", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onPullRefresh, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Load More Books", tint = palette.primaryText)
+                }
+                Button(
+                    onClick = onCompleteAndRevealDna,
+                    enabled = ratedCount >= 1,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(if (ratedCount >= 1) "DNA ($ratedCount)" else "Rate 1+", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
         LinearProgressIndicator(
-            progress = { if (totalTop100Count > 0) ratedCount.toFloat() / totalTop100Count else 0f },
+            progress = { if (totalPoolCount > 0) (ratedCount.toFloat() / totalPoolCount).coerceIn(0f, 1f) else 0f },
             color = palette.accentGold,
             trackColor = palette.pageSecondary,
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
         )
 
-        if (current == null) {
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("Top 100 Books Calibration Complete!", fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = onCompleteAndRevealDna,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight)
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onPullRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            if (current == null) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Text("Reveal My Reading DNA & Recommendations", fontWeight = FontWeight.Bold)
+                    Text("More books ready on pull-down!", fontFamily = FontFamily.Serif, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Pull down or tap below to fetch fresh titles or bring back passed books.", fontSize = 12.sp, color = palette.secondaryText)
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onPullRefresh,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight)
+                    ) {
+                        Text("Load More Books Now", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onResetDismissed, border = BorderStroke(1.dp, palette.accentGold)) {
+                        Text("Reset Skipped Books", color = palette.primaryText, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = onCompleteAndRevealDna) {
+                        Text("View My Reading DNA", fontWeight = FontWeight.Bold, color = palette.accentGold)
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BookSwipe3DDeckCard(
+                        palette = palette,
+                        book = current,
+                        nextBook = next,
+                        badgeText = "${current.style.emoji} ${current.style.label} • ${current.pacingCategory().shortTag}",
+                        matchNote = null,
+                        onSwipeRight = { onWantToRead(current) },
+                        onSwipeLeft = { onNotInterested(current) },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+
+                    ThreeOptionActionButtons(
+                        palette = palette,
+                        onNotInterested = { onNotInterested(current) },
+                        onAlreadyRead = { onAlreadyRead(current) },
+                        onWantToRead = { onWantToRead(current) }
+                    )
                 }
             }
-        } else {
-            BookSwipe3DDeckCard(
-                palette = palette,
-                book = current,
-                nextBook = next,
-                badgeText = "${current.style.emoji} ${current.style.label}",
-                matchNote = null,
-                onSwipeRight = { onWantToRead(current) },
-                onSwipeLeft = { onNotInterested(current) },
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
-
-            ThreeOptionActionButtons(
-                palette = palette,
-                onNotInterested = { onNotInterested(current) },
-                onAlreadyRead = { onAlreadyRead(current) },
-                onWantToRead = { onWantToRead(current) }
-            )
         }
     }
 }
@@ -880,7 +979,7 @@ fun StudioTopBar(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.height(32.dp)
                     ) {
-                        Text("Top 100", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                        Text("Deck", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
                     }
                 }
             }
@@ -903,12 +1002,17 @@ fun StudioTopBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForYouRecommendationsTab(
     palette: ThemePalette,
     selectedStyles: Set<BookThemeStyle>,
+    pacingFilter: PacingFilter,
+    onSelectPacing: (PacingFilter) -> Unit,
     onToggleStyle: (BookThemeStyle) -> Unit,
     recommendations: List<ReadingDnaEngine.RankedBook>,
+    isRefreshing: Boolean,
+    onPullRefresh: () -> Unit,
     onWantToRead: (BookVolume) -> Unit,
     onNotInterested: (BookVolume) -> Unit,
     onAlreadyRead: (BookVolume) -> Unit,
@@ -919,7 +1023,7 @@ fun ForYouRecommendationsTab(
 
     Column(
         modifier = Modifier.fillMaxSize().padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -935,39 +1039,74 @@ fun ForYouRecommendationsTab(
             }
         }
 
-        if (top == null) {
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("You've reviewed all picks in these styles!", fontFamily = FontFamily.Serif, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onResetDismissed,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Pacing:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.secondaryText)
+            PacingFilter.entries.forEach { pf ->
+                FilterChip(
+                    selected = pacingFilter == pf,
+                    onClick = { onSelectPacing(pf) },
+                    label = { Text(pf.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                )
+            }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onPullRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            if (top == null) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Text("Bring Back Passed Books", fontWeight = FontWeight.Bold)
+                    Text("Swipe down or load more books!", fontFamily = FontFamily.Serif, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                    Spacer(Modifier.height(6.dp))
+                    Text("No remaining books match this exact style + pacing filter right now.", fontSize = 12.sp, color = palette.secondaryText)
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onPullRefresh,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.bookCoverFrame, contentColor = palette.accentHighlight)
+                    ) {
+                        Text("Load More Books", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            onSelectPacing(PacingFilter.ALL)
+                            onResetDismissed()
+                        },
+                        border = BorderStroke(1.dp, palette.accentGold)
+                    ) {
+                        Text("Show All Pacing & Bring Back Skipped", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = palette.primaryText)
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BookSwipe3DDeckCard(
+                        palette = palette,
+                        book = top.book,
+                        nextBook = next?.book,
+                        badgeText = "${top.book.style.emoji} ${top.book.pacingCategory().shortTag} • ${top.matchPercent}% Match",
+                        matchNote = top.reason,
+                        onSwipeRight = { onWantToRead(top.book) },
+                        onSwipeLeft = { onNotInterested(top.book) },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+
+                    ThreeOptionActionButtons(
+                        palette = palette,
+                        onNotInterested = { onNotInterested(top.book) },
+                        onAlreadyRead = { onAlreadyRead(top.book) },
+                        onWantToRead = { onWantToRead(top.book) }
+                    )
                 }
             }
-        } else {
-            BookSwipe3DDeckCard(
-                palette = palette,
-                book = top.book,
-                nextBook = next?.book,
-                badgeText = "${top.book.style.emoji} ${top.book.style.label} • ${top.matchPercent}% Match",
-                matchNote = top.reason,
-                onSwipeRight = { onWantToRead(top.book) },
-                onSwipeLeft = { onNotInterested(top.book) },
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
-
-            ThreeOptionActionButtons(
-                palette = palette,
-                onNotInterested = { onNotInterested(top.book) },
-                onAlreadyRead = { onAlreadyRead(top.book) },
-                onWantToRead = { onWantToRead(top.book) }
-            )
         }
     }
 }
@@ -976,6 +1115,7 @@ fun ForYouRecommendationsTab(
 fun ReadingDnaAndPersonalityTab(
     palette: ThemePalette,
     baselineDna: ReadingDnaSnapshot,
+    onChangeBaseline: (ReadingDnaSnapshot) -> Unit,
     liveDna: ReadingDnaSnapshot,
     personality: ReadingPersonalityProfile,
     ratedBooks: List<BookVolume>,
@@ -1012,15 +1152,58 @@ fun ReadingDnaAndPersonalityTab(
                 border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("BASELINE DNA CONTROLS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.1.sp)
+                            Text("Adjust baseline sliders to shift DNA & For You rankings live", fontSize = 11.sp, color = palette.secondaryText)
+                        }
+                        TextButton(onClick = { onChangeBaseline(ReadingDnaSnapshot.neutralBaseline) }) {
+                            Text("Reset 50%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accentGold)
+                        }
+                    }
+
+                    BaselineSliderRow(
+                        label = "Baseline Pacing Momentum (Fast vs Slow)",
+                        value = baselineDna.pacingMomentum,
+                        textColor = palette.primaryText,
+                        accentColor = palette.accentGold,
+                        onValueChange = { onChangeBaseline(baselineDna.copy(pacingMomentum = it.toInt())) }
+                    )
+                    BaselineSliderRow(
+                        label = "Baseline Need for Cognition (Puzzles & Ideas)",
+                        value = baselineDna.needForCognition,
+                        textColor = palette.primaryText,
+                        accentColor = palette.accentGold,
+                        onValueChange = { onChangeBaseline(baselineDna.copy(needForCognition = it.toInt())) }
+                    )
+                    BaselineSliderRow(
+                        label = "Baseline Openness (Novelty & Worlds)",
+                        value = baselineDna.openness,
+                        textColor = palette.primaryText,
+                        accentColor = palette.accentGold,
+                        onValueChange = { onChangeBaseline(baselineDna.copy(openness = it.toInt())) }
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = palette.pageSecondary,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column {
-                            Text("YOUR READING DNA (BEFORE VS. AFTER)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.1.sp)
-                            Text("Evolves live every time you rate or finish a book", fontSize = 12.sp, color = palette.secondaryText)
+                            Text("YOUR READING DNA (BASELINE VS. LIVE)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.1.sp)
+                            Text("Calculated across all ${liveDna.sampleSize} rated books", fontSize = 12.sp, color = palette.secondaryText)
                         }
                         Surface(color = palette.bookCoverFrame, shape = CircleShape) {
                             Text(
-                                "${liveDna.sampleSize} Books",
+                                "${liveDna.sampleSize} Rated",
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1033,12 +1216,12 @@ fun ReadingDnaAndPersonalityTab(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Gray))
                             Spacer(Modifier.width(6.dp))
-                            Text("Before Calibration (50% Baseline)", fontSize = 11.sp, color = palette.secondaryText)
+                            Text("Baseline (${baselineDna.pacingMomentum}% mom)", fontSize = 11.sp, color = palette.secondaryText)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(10.dp).clip(CircleShape).background(palette.positiveGreen))
                             Spacer(Modifier.width(6.dp))
-                            Text("Your Calibrated DNA", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                            Text("Live Calibrated DNA", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
                         }
                     }
 
@@ -1064,7 +1247,7 @@ fun ReadingDnaAndPersonalityTab(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.primaryText, modifier = Modifier.weight(1f))
                                 Text(
-                                    "$beforeVal% → $afterVal% (${if (delta >= 0) "+$delta%" else "$delta%"})",
+                                    "$beforeVal% -> $afterVal% (${if (delta >= 0) "+$delta%" else "$delta%"})",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (delta >= 0) palette.positiveGreen else palette.negativeCrimson
@@ -1107,7 +1290,7 @@ fun ReadingDnaAndPersonalityTab(
 
         if (ratedBooks.isNotEmpty()) {
             item {
-                Text("YOUR RATED & SAVED BOOKS (${ratedBooks.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
+                Text("ALL RATED & SAVED BOOKS (${ratedBooks.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
             }
             items(ratedBooks, key = { it.id }) { b ->
                 Surface(
@@ -1138,6 +1321,27 @@ fun ReadingDnaAndPersonalityTab(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun BaselineSliderRow(
+    label: String,
+    value: Int,
+    textColor: Color,
+    accentColor: Color,
+    onValueChange: (Float) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = textColor, modifier = Modifier.weight(1f))
+            Text("$value%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = accentColor)
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = onValueChange,
+            valueRange = 20f..95f
+        )
     }
 }
 
@@ -1226,7 +1430,9 @@ fun PostCalibrationSearchAndAddTab(
     val localMatches = remember(query, existingBooks) {
         if (query.isBlank()) emptyList()
         else existingBooks.filter {
-            it.title.contains(query, ignoreCase = true) || it.author.contains(query, ignoreCase = true)
+            it.title.contains(query, ignoreCase = true) ||
+                it.author.contains(query, ignoreCase = true) ||
+                it.style.label.contains(query, ignoreCase = true)
         }
     }
 
@@ -1234,9 +1440,9 @@ fun PostCalibrationSearchAndAddTab(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("SEARCH & ADD BOOKS YOU ALREADY READ", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.2.sp)
+        Text("SEARCH ANY BOOK (CATALOG + LIVE LIBRARY)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.2.sp)
         Text(
-            "Search any title or author you've read (paperback, Kindle, or Play Books) and rate it to sharpen your Reading DNA.",
+            "Search any title or author across your pool and Google Books, then rate it to sharpen your Reading DNA.",
             fontSize = 12.sp,
             color = palette.secondaryText
         )
@@ -1253,7 +1459,13 @@ fun PostCalibrationSearchAndAddTab(
                 onClick = {
                     scope.launch {
                         isSearching = true
-                        searchResults = PublicBookSearchService.searchBooks(query, defaultStyle)
+                        val primary = PublicBookSearchService.searchBooks(query, defaultStyle, 0, 15)
+                        val titleTargeted = if (query.trim().contains(" ")) {
+                            emptyList()
+                        } else {
+                            PublicBookSearchService.searchBooks("intitle:${query.trim()}", defaultStyle, 0, 10)
+                        }
+                        searchResults = primary + titleTargeted
                         isSearching = false
                     }
                 },
@@ -1298,7 +1510,10 @@ fun PostCalibrationSearchAndAddTab(
                         Book3DCover(book, Modifier.width(52.dp).height(76.dp))
                         Column(Modifier.weight(1f)) {
                             Text(book.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.primaryText)
-                            Text("${book.author} • ${book.style.label}", fontSize = 11.sp, color = palette.secondaryText)
+                            Text("${book.author} • ${book.style.label} • ${book.pacingCategory().shortTag}", fontSize = 11.sp, color = palette.secondaryText)
+                            if (book.ratingSummary.isNotBlank()) {
+                                Text(book.ratingSummary, fontSize = 10.sp, color = palette.accentGold, fontWeight = FontWeight.SemiBold)
+                            }
                             if (book.vibe != ShelfVibe.UNRATED) {
                                 Text("Current rating: ${book.vibe.shortBadge}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.positiveGreen)
                             }
@@ -1342,7 +1557,7 @@ fun WantToReadShelfTab(
     if (wantBooks.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(
-                "Swipe right (Want to Read) on any book in Top 100 or For You to save it here.",
+                "Swipe right (Want to Read) on any book in the deck or For You to save it here.",
                 color = palette.secondaryText,
                 fontSize = 14.sp
             )
@@ -1377,7 +1592,7 @@ fun WantToReadShelfTab(
                             color = palette.primaryText,
                             textDecoration = if (b.completed) TextDecoration.LineThrough else null
                         )
-                        Text("${b.author} • ${b.pages}p", fontSize = 12.sp, color = palette.secondaryText)
+                        Text("${b.author} • ${b.pages}p • ${b.pacingCategory().label}", fontSize = 12.sp, color = palette.secondaryText)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = { onMarkFinishedAndRate(b) },
@@ -1556,6 +1771,7 @@ fun BookSwipe3DDeckCard(
 ) {
     val scope = rememberCoroutineScope()
     val offsetX = remember(book.id) { Animatable(0f) }
+    var showReviews by remember(book.id) { mutableStateOf(false) }
 
     fun flyOff(right: Boolean) {
         scope.launch {
@@ -1623,7 +1839,7 @@ fun BookSwipe3DDeckCard(
         ) {
             Column(
                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -1650,15 +1866,53 @@ fun BookSwipe3DDeckCard(
                     verticalAlignment = Alignment.Top
                 ) {
                     Book3DCover(book = book, modifier = Modifier.width(114.dp).height(168.dp))
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(book.title, fontFamily = FontFamily.Serif, fontSize = 20.sp, fontWeight = FontWeight.Bold, lineHeight = 25.sp, color = palette.primaryText)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(book.title, fontFamily = FontFamily.Serif, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp, color = palette.primaryText)
                         Text("by ${book.author}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.secondaryText)
-                        Text("${book.pages} pages • ${book.pacing}", fontSize = 12.sp, color = palette.positiveGreen, fontWeight = FontWeight.Bold)
+                        Text("${book.pages} pages • ${book.pacing}", fontSize = 11.sp, color = palette.positiveGreen, fontWeight = FontWeight.Bold)
+                        if (book.ratingSummary.isNotBlank()) {
+                            Text(book.ratingSummary, fontSize = 11.sp, color = palette.accentGold, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
                 HorizontalDivider(color = palette.accentGold.copy(alpha = 0.35f))
+
+                Text("SYNOPSIS & FIT", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 1.sp)
                 Text(book.synopsis, fontSize = 13.sp, lineHeight = 19.sp, color = palette.primaryText)
+
+                Surface(
+                    color = palette.pageSecondary,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, palette.accentGold.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("READER REVIEWS & NOTES", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accentGold, letterSpacing = 0.8.sp)
+                            TextButton(
+                                onClick = { showReviews = !showReviews },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text(if (showReviews) "Hide" else "Show Reviews", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primaryText)
+                            }
+                        }
+
+                        val notes = book.effectiveReviewHighlights()
+                        if (showReviews) {
+                            notes.forEach { note ->
+                                Text("• $note", fontSize = 12.sp, lineHeight = 17.sp, color = palette.primaryText)
+                            }
+                        } else {
+                            Text("• ${notes.first()}", fontSize = 12.sp, lineHeight = 17.sp, color = palette.secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
 
                 if (!matchNote.isNullOrBlank()) {
                     Surface(
