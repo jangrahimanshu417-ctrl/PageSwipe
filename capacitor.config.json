@@ -1,0 +1,9 @@
+{
+  "appId": "com.hj.pageswipe",
+  "appName": "PageSwipe",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
