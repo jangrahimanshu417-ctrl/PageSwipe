@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.math.abs
 
 enum class BookThemeStyle(val label: String, val subtitle: String, val emoji: String) {
     FICTION_MAGIC("Fiction & Magic", "Wizarding worlds, fantasy quests & wonder", "✨"),
@@ -731,11 +732,11 @@ object ReadingDnaEngine {
             val slowPenalty = if (dislikedSlow && book.momentumTrait < 55) -16 else 0
             val dnaAlignment = (
                 100 - (
-                    kotlin.math.abs(dna.openness - book.opennessTrait) +
-                    kotlin.math.abs(dna.needForCognition - book.cognitionTrait) +
-                    kotlin.math.abs(dna.narrativeTransportation - book.transportationTrait) +
-                    kotlin.math.abs(dna.socialCognition - book.socialEmpathyTrait) +
-                    kotlin.math.abs(dna.pacingMomentum - book.momentumTrait)
+                    abs(dna.openness - book.opennessTrait) +
+                    abs(dna.needForCognition - book.cognitionTrait) +
+                    abs(dna.narrativeTransportation - book.transportationTrait) +
+                    abs(dna.socialCognition - book.socialEmpathyTrait) +
+                    abs(dna.pacingMomentum - book.momentumTrait)
                 ) / 5
             )
 
@@ -838,7 +839,7 @@ object PublicBookSearchService {
 }
 
 object CompleteProfileVault {
-    private const val PREFS = "pageswipe_v9_complete_vault"
+    private const val PREFS = "pageswipe_v10_complete_vault"
     private const val KEY_FULL_JSON = "complete_state_json"
 
     data class AppStateBundle(
@@ -852,7 +853,7 @@ object CompleteProfileVault {
 
     fun serializeToJson(state: AppStateBundle): String {
         val root = JSONObject()
-        root.put("version", 9)
+        root.put("version", 10)
         root.put("phase", state.phase.name)
         root.put("visualTheme", state.visualTheme.name)
         root.put("customBackdropUri", state.customBackdropUri ?: "")
