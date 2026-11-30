@@ -75,7 +75,6 @@ data class BookVolume(
 }
 
 object MasterCatalog {
-    // Rich starter library with real ISBNs for authentic book covers
     val fallbackPlayBooksLibrary = listOf(
         BookVolume(
             id = "pb_1", title = "Dark Matter", author = "Blake Crouch",
@@ -151,7 +150,6 @@ object MasterCatalog {
         )
     )
 
-    // 25+ Curated Books with real ISBNs so you have dozens of options to swipe through
     val curatedStoreCatalog = listOf(
         BookVolume(
             id = "ext_1", title = "Upgrade", author = "Blake Crouch",
@@ -370,6 +368,9 @@ object RecommendationEngine {
         val tooSlowBooks = library.filter { it.vibe == ShelfVibe.TOO_SLOW }
         val hasSlowBurnAversion = tooSlowBooks.isNotEmpty()
 
+        // Exclude any book already marked as read/rated in library from new recommendations
+        val ownedTitlesLower = library.map { it.title.lowercase().trim() }.toSet()
+
         for (b in library) {
             genreScores[b.genre] = (genreScores[b.genre] ?: 0) + b.vibe.scoreWeight
             if (b.vibe == ShelfVibe.LOVED || b.vibe == ShelfVibe.GOOD) {
@@ -378,6 +379,7 @@ object RecommendationEngine {
         }
 
         val filtered = candidates.filter { book ->
+            val notAlreadyOwnedWhenExternal = book.isOwnedInPlayBooks || (book.title.lowercase().trim() !in ownedTitlesLower)
             val genreMatch = selectedGenreFilter == null || book.genre == selectedGenreFilter
             val pacingMatch = when (pacingFilter) {
                 PacingFilter.ALL -> true
@@ -397,7 +399,7 @@ object RecommendationEngine {
                 MoodFilter.ALL -> true
                 else -> book.moodTag.equals(moodFilter.label, ignoreCase = true)
             }
-            genreMatch && pacingMatch && lengthMatch && moodMatch
+            notAlreadyOwnedWhenExternal && genreMatch && pacingMatch && lengthMatch && moodMatch
         }
 
         return filtered.map { book ->
@@ -405,15 +407,15 @@ object RecommendationEngine {
             val anchors = lovedBooksByGenre[book.genre]?.distinct() ?: emptyList()
             val isSlowBook = book.pacing.contains("Slow", ignoreCase = true)
             val dnfAlert = if (hasSlowBurnAversion && isSlowBook) {
-                "DNF Shield: Mirrors the slow-burn pacing you swiped left on in ${tooSlowBooks.first().title}."
+                "DNF Shield: Mirrors the slow-burn pacing you disliked in ${tooSlowBooks.first().title}."
             } else null
 
-            val rawPercent = 75 + gScore * 3 - if (dnfAlert != null) 15 else 0
-            val percent = rawPercent.coerceIn(62, 99)
+            val rawPercent = 76 + gScore * 3 - if (dnfAlert != null) 15 else 0
+            val percent = rawPercent.coerceIn(64, 99)
 
             val reason = when {
                 anchors.isNotEmpty() ->
-                    "$percent% Taste Match: Because you swiped right on ${anchors.take(3).joinToString(", ")}, this ${book.pacing.lowercase()} read fits your shelf DNA."
+                    "$percent% Taste Match: Because you loved ${anchors.take(3).joinToString(", ")}, this ${book.pacing.lowercase()} read fits your shelf DNA."
                 book.baseWhySuggested.isNotEmpty() ->
                     "$percent% Taste Match: ${book.baseWhySuggested}"
                 else ->
@@ -432,7 +434,7 @@ object RecommendationEngine {
 }
 
 object MasterVault {
-    private const val PREFS_NAME = "pageswipe_v6_master_vault"
+    private const val PREFS_NAME = "pageswipe_v7_royal_vault"
     private const val KEY_PHASE = "app_phase"
     private const val KEY_LIBRARY = "library_json"
     private const val KEY_BAG = "bag_json"

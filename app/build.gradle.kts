@@ -12,8 +12,8 @@ android {
         applicationId = "com.pageswipe.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "6.0-Master-Folio"
+        versionCode = 7
+        versionName = "7.0-Royal-3D-Folio"
     }
 
     buildTypes {

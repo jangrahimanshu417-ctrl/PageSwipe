@@ -15,6 +15,12 @@ import java.net.URL
 object PlayBooksSyncHelper {
     private const val BOOKS_SCOPE = "https://www.googleapis.com/auth/books"
 
+    data class SyncOutcome(
+        val books: List<BookVolume>,
+        val statusSummary: String,
+        val isRealApiSuccess: Boolean
+    )
+
     fun getSignInIntent(context: Context): Intent {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
@@ -24,24 +30,26 @@ object PlayBooksSyncHelper {
     }
 
     /**
-     * Fetches ALL user bookshelves dynamically (Purchased, Uploaded, To Read, Reading Now, Have Read, Favorites, etc.)
-     * with full pagination (startIndex += 40) so large 50-100+ book libraries are imported completely with real cover URLs.
+     * Fetches ALL user bookshelves dynamically (My eBooks=7, Purchased=1, Uploaded, To Read=2, Reading Now=3, Have Read=4, Favorites=0, plus any custom shelves > 1000)
+     * using startIndex += 40 pagination until every volume in the user's Google Play Books account is retrieved.
      */
-    suspend fun fetchAllUserPlayBooks(accessToken: String): List<BookVolume> = withContext(Dispatchers.IO) {
+    suspend fun fetchAllUserPlayBooks(accessToken: String): SyncOutcome = withContext(Dispatchers.IO) {
         val results = mutableListOf<BookVolume>()
         val seenIds = mutableSetOf<String>()
+        var lastErrorMsg = ""
 
         try {
-            // 1. Discover every shelf ID belonging to the signed-in user
-            val shelfIds = linkedSetOf("7", "0", "3", "4", "2", "1")
+            // 1. Discover every shelf ID belonging to the signed-in user (including custom shelves > 1000)
+            val shelfIds = linkedSetOf("7", "1", "0", "2", "3", "4", "5", "6")
             val shelvesUrl = URL("https://www.googleapis.com/books/v1/mylibrary/bookshelves")
             val shelvesConn = (shelvesUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("Authorization", "Bearer $accessToken")
-                connectTimeout = 10000
-                readTimeout = 10000
+                connectTimeout = 12000
+                readTimeout = 12000
             }
-            if (shelvesConn.responseCode == 200) {
+            val shelvesCode = shelvesConn.responseCode
+            if (shelvesCode == 200) {
                 val json = JSONObject(shelvesConn.inputStream.bufferedReader().readText())
                 val items = json.optJSONArray("items")
                 if (items != null) {
@@ -50,10 +58,13 @@ object PlayBooksSyncHelper {
                         if (id.isNotBlank()) shelfIds.add(id)
                     }
                 }
+            } else {
+                val errBody = runCatching { shelvesConn.errorStream?.bufferedReader()?.readText() }.getOrNull() ?: ""
+                lastErrorMsg = "Google Books API HTTP $shelvesCode: ${errBody.take(140)}"
             }
             shelvesConn.disconnect()
 
-            // 2. Paginate through every shelf until all volumes are retrieved
+            // 2. Paginate through every shelf (startIndex = 0, 40, 80, 120...) until items is empty
             for (shelfId in shelfIds) {
                 var startIndex = 0
                 val pageSize = 40
@@ -62,10 +73,15 @@ object PlayBooksSyncHelper {
                     val conn = (url.openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         setRequestProperty("Authorization", "Bearer $accessToken")
-                        connectTimeout = 10000
-                        readTimeout = 10000
+                        connectTimeout = 12000
+                        readTimeout = 12000
                     }
-                    if (conn.responseCode != 200) {
+                    val code = conn.responseCode
+                    if (code != 200) {
+                        if (lastErrorMsg.isBlank()) {
+                            val errBody = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull() ?: ""
+                            lastErrorMsg = "Shelf $shelfId HTTP $code: ${errBody.take(120)}"
+                        }
                         conn.disconnect()
                         break
                     }
@@ -96,9 +112,8 @@ object PlayBooksSyncHelper {
                         val pages = info.optInt("pageCount", 320).let { if (it <= 0) 320 else it }
                         val synopsis = info.optString("description", "")
                             .replace(Regex("<[^>]*>"), "")
-                            .ifBlank { "Imported from your Google Play Books library." }
+                            .ifBlank { "Synced directly from your Google Play Books library." }
 
-                        // Extract highest-resolution cover image link from Google Books API
                         val imageLinks = info.optJSONObject("imageLinks")
                         val rawThumb = imageLinks?.optString("large")
                             ?.ifBlank { imageLinks.optString("medium") }
@@ -108,7 +123,6 @@ object PlayBooksSyncHelper {
                             ?.replace("http://", "https://")
                             ?.replace("&edge=curl", "")
 
-                        // Extract ISBN_13 as secondary cover fallback
                         var isbn13: String? = null
                         val identifiers = info.optJSONArray("industryIdentifiers")
                         if (identifiers != null) {
@@ -119,6 +133,12 @@ object PlayBooksSyncHelper {
                                     break
                                 }
                             }
+                        }
+
+                        // Pre-tag shelf hint: shelf 4 is "Have Read", shelf 2 is "To Read"
+                        val initialVibe = when (shelfId) {
+                            "2" -> ShelfVibe.YET_TO_READ
+                            else -> ShelfVibe.UNRATED
                         }
 
                         results.add(
@@ -133,18 +153,39 @@ object PlayBooksSyncHelper {
                                 coverUrl = cleanCoverUrl,
                                 isbn = isbn13,
                                 synopsis = synopsis,
-                                vibe = ShelfVibe.UNRATED,
+                                vibe = initialVibe,
                                 isOwnedInPlayBooks = true
                             )
                         )
                     }
 
-                    if (items.length() < pageSize) break
-                    startIndex += pageSize
+                    // Keep paginating as long as items were returned (Google Books sometimes returns <40 items even when totalItems > startIndex + items.length())
+                    val totalItems = json.optInt("totalItems", 0)
+                    startIndex += items.length()
+                    if (totalItems > 0 && startIndex >= totalItems) break
+                    if (totalItems == 0 && items.length() < pageSize) break
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastErrorMsg = e.localizedMessage ?: "Network error during sync"
         }
-        results
+
+        if (results.isNotEmpty()) {
+            SyncOutcome(
+                books = results,
+                statusSummary = "Synced ${results.size} books across all your Play Books shelves!",
+                isRealApiSuccess = true
+            )
+        } else {
+            SyncOutcome(
+                books = emptyList(),
+                statusSummary = if (lastErrorMsg.isNotBlank()) {
+                    "Google Play Books returned 0 books ($lastErrorMsg). Using starter shelf."
+                } else {
+                    "0 books returned from Google Play Books API—check Google Cloud Books API enablement."
+                },
+                isRealApiSuccess = false
+            )
+        }
     }
 }
