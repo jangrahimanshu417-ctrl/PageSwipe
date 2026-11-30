@@ -1140,7 +1140,7 @@ object PublicBookSearchService {
                         val pages = info.optInt("pageCount", 310).let { if (it <= 0) 310 else it }
                         val rawDesc = info.optString("description", "")
                             .replace(Regex("<[^>]*>"), " ")
-                            .replace(Regex("\s+"), " ")
+                            .replace(Regex("""\s+"""), " ")
                             .trim()
                         val avgRating = info.optDouble("averageRating", 0.0)
                         val ratingsCount = info.optInt("ratingsCount", 0)
