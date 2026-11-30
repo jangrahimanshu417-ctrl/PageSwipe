@@ -12,8 +12,8 @@ android {
         applicationId = "com.pageswipe.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "7.0-Royal-3D-Folio"
+        versionCode = 9
+        versionName = "9.0-ReadingDNA-Studio"
     }
 
     buildTypes {
@@ -47,7 +47,6 @@ dependencies {
     implementation("androidx.compose.material3:material3-window-size-class")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.window:window:1.3.0")
-    implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
 }
